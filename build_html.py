@@ -1,7 +1,16 @@
-import pathlib
+import pathlib, base64
 
 root = pathlib.Path("/workspace/eight-track")
-bundle = (root / ".bundle.js").read_text("utf-8").replace("</script", "<\\/script")
+bundle = (root / ".bundle.js").read_text("utf-8").replace("<\/script", "<\\/script")
+
+def b64(name):
+    return base64.b64encode((root / "fonts" / name).read_bytes()).decode("ascii")
+
+fonts = (
+    "@font-face{font-family:'Atkinson Hyperlegible';font-style:normal;font-weight:400;font-display:swap;src:url(data:font/ttf;base64," + b64("atkinson-regular.ttf") + ") format('truetype')}"
+    "@font-face{font-family:'Atkinson Hyperlegible';font-style:normal;font-weight:700;font-display:swap;src:url(data:font/ttf;base64," + b64("atkinson-bold.ttf") + ") format('truetype')}"
+    "@font-face{font-family:'Bungee';font-style:normal;font-weight:400;font-display:swap;src:url(data:font/ttf;base64," + b64("bungee.ttf") + ") format('truetype')}"
+)
 
 html = f"""<!doctype html>
 <html lang="en">
@@ -9,18 +18,30 @@ html = f"""<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Eight Track</title>
-<meta name="theme-color" content="#14171C">
-<meta name="description" content="Eight Track: studio track-builder and Suno prompt desk. Works offline.">
+<meta name="theme-color" content="#F4E7C8">
+<meta name="description" content="Eight Track: hip hop day and night track-builder and Suno prompt desk. Works offline.">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Eight Track">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
+<script>
+(function(){{
+  var m = null;
+  try {{ m = localStorage.getItem("eight-track-mode"); }} catch (e) {{}}
+  if (m !== "day" && m !== "night") {{
+    m = (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) ? "night" : "day";
+  }}
+  document.documentElement.setAttribute("data-mode", m);
+}})();
+</script>
 <style>
+{fonts}
 html,body,#root{{height:100%;height:100dvh;margin:0;padding:0;overflow:hidden}}
-html,body{{background:#14171C;color:#F1F5F9;overscroll-behavior:none;-webkit-text-size-adjust:100%;font-family:system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}}
+html,body{{background:#F4E7C8;color:#1B1714;overscroll-behavior:none;-webkit-text-size-adjust:100%;font-family:'Atkinson Hyperlegible',system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}}
+html[data-mode="night"],html[data-mode="night"] body{{background:#161413;color:#F6EFE3}}
 *{{box-sizing:border-box;-webkit-tap-highlight-color:transparent}}
 #root{{padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}}
 @keyframes etInR{{from{{opacity:0;transform:translateX(14px)}}to{{opacity:1;transform:translateX(0)}}}}

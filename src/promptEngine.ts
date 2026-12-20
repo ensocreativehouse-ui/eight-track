@@ -121,21 +121,54 @@ function resolveKey(state: AppState, genre?: Choice): string {
   return choice?.musicalKey || choice?.prompt || fallback;
 }
 
-function getTricksForSection(state: AppState, sectionKey: string): string[] {
-  const matches: string[] = [];
+const PLACEMENT_FALLBACK: Record<string, string[]> = {
+  intro: ["intro"],
+  build1: ["build1", "chorus", "break"],
+  chorus: ["chorus", "build1"],
+  break: ["break", "build1", "chorus"],
+  build2: ["build2", "chorus"],
+  outro: ["outro", "build2"],
+  throughout: ["throughout", "chorus"],
+};
+
+function placementBucket(placement: string): string {
+  const p = (placement || "").toLowerCase();
+  if (p.includes("intro")) return "intro";
+  if (p.includes("final drop")) return "build2";
+  if (p.includes("drop 1") || p.includes("drop")) return "build1";
+  if (p.includes("chorus") || p.includes("hook")) return "chorus";
+  if (p.includes("breakdown") || p.includes("bridge")) return "break";
+  if (p.includes("outro")) return "outro";
+  return "throughout";
+}
+
+function shortTrick(t: { label: string; prompt: string }): string {
+  return (t.label || t.prompt || "").trim();
+}
+
+/** Each itemised trick is written into exactly one section tag: its placement, or the nearest section in this song shape. */
+function getTricksForSection(state: AppState, sectionKey: string, presentKeys: string[]): string[] {
+  const out: string[] = [];
   for (const t of state.selectedTricks || []) {
-    const p = (t.placement || "").toLowerCase();
-    const match =
-      (sectionKey === "intro" && p.includes("intro")) ||
-      (sectionKey === "build1" && p.includes("drop 1")) ||
-      (sectionKey === "build2" && p.includes("final drop")) ||
-      (sectionKey === "chorus" && p.includes("chorus")) ||
-      (sectionKey === "break" && (p.includes("breakdown") || p.includes("bridge"))) ||
-      (sectionKey === "outro" && p.includes("outro")) ||
-      (sectionKey === "throughout" && p.includes("throughout"));
-    if (match && t.prompt) matches.push(t.prompt);
+    const want = placementBucket(t.placement);
+    const chain = PLACEMENT_FALLBACK[want] || ["throughout"];
+    const target = chain.find((k) => presentKeys.includes(k)) || presentKeys[0];
+    if (target === sectionKey) out.push(shortTrick(t));
   }
-  return matches;
+  return out;
+}
+
+function sectionKeysFor(structureId: string, genreGroup: string): string[] {
+  const club =
+    structureId === "club-drop" ||
+    structureId === "two-era-clash" ||
+    structureId === "dj-extended" ||
+    structureId === "halftime-breakdowns" ||
+    genreGroup === "electronic";
+  const rap = structureId === "rap-cypher" || structureId === "beat-switch-late" || genreGroup === "rap";
+  if (club) return ["intro", "throughout", "build1", "chorus", "build2", "outro"];
+  if (rap) return ["intro", "throughout", "chorus", "break", "build2", "outro"];
+  return ["intro", "throughout", "chorus", "break", "build1", "build2"];
 }
 
 function getTweakCueForSection(state: AppState, secIndex: number): string[] {
@@ -148,6 +181,69 @@ function getTweakCueForSection(state: AppState, secIndex: number): string[] {
     .filter(Boolean);
 }
 
+
+/**
+ * Suno sings anything in (round brackets), so performance and production cues must be
+ * [square bracket] lines. Round brackets stay only for words meant to be sung as ad-libs or echoes.
+ */
+const SUNG_ADLIBS = ["yeah", "nothing fake", "step... lock... drop", "wait for it", "check the levels"];
+
+function isSungAdlib(inner: string): boolean {
+  const t = inner.trim().toLowerCase().replace(/[!?.\s]+$/, "");
+  if (SUNG_ADLIBS.some((a) => t === a || t.startsWith(a))) return true;
+  // echo repeats like "give way, give way"
+  const parts = t.split(",").map((x) => x.trim()).filter(Boolean);
+  return parts.length >= 2 && parts.every((x) => x === parts[0]);
+}
+
+function cueText(inner: string): string {
+  return "[" + inner.trim() + "]";
+}
+
+export function normalizeLyricLine(line: string): string[] {
+  const raw = line.trim();
+  // "(Echo throw: give way, give way)" -> [Echo throw] + (give way, give way)
+  const echo = raw.match(/^\(echo throw:\s*(.+)\)$/i);
+  if (echo) return ["[Echo throw]", "(" + echo[1].trim() + ")"];
+  // Vocal chop with a production note: "(Drop! — wide echo)" -> (Drop!) + [wide echo]
+  const chop = raw.match(/^\(([^—]+?)\s+—\s+([^)]+)\)$/);
+  if (chop && /^(drop|move)!?$/i.test(chop[1].trim())) return ["(" + chop[1].trim() + ")", cueText(chop[2])];
+  // Whole line in round brackets
+  const whole = raw.match(/^\((.+)\)$/);
+  if (whole) {
+    if (isSungAdlib(whole[1])) return [raw];
+    return [cueText(whole[1])];
+  }
+  // Leading direction then sung words: "(Male, deadpan) Four in the morning..."
+  const lead = raw.match(/^\(([^)]+)\)\s+(.+)$/);
+  if (lead) return [cueText(lead[1]), lead[2].trim()];
+  return [line];
+}
+
+function normalizeLyricLines(lines: string[]): string[] {
+  const out: string[] = [];
+  for (const l of lines) out.push(...normalizeLyricLine(l));
+  return out;
+}
+
+/** Same rule for lyrics the user pasted: only full-line cues in round brackets are converted. */
+export function normalizeUserLyrics(text: string): string {
+  const DIRECTION = /(breath|mic|drum|vocal|voice|silence|slam|fade|drop out|beat|filter|echo|reverb|delay|bass|kick|solo|swell|instrument|build|strip|pause|whisper|spoken|sung|guitar|piano|synth|strings|choir|harmony|ad-lib|intro|outro|close|dry|wide)/i;
+  return text
+    .split("\n")
+    .flatMap((l) => {
+      const raw = l.trim();
+      const echo = raw.match(/^\(echo throw:\s*(.+)\)$/i);
+      if (echo) return ["[Echo throw]", "(" + echo[1].trim() + ")"];
+      const whole = raw.match(/^\((.+)\)$/);
+      if (!whole || isSungAdlib(whole[1])) return [l];
+      const inner = whole[1].trim();
+      const looksLikeCue = inner.includes(",") || DIRECTION.test(inner);
+      return looksLikeCue ? [cueText(inner)] : [l];
+    })
+    .join("\n");
+}
+
 function buildSections(
   state: AppState,
   isInstrumental: boolean,
@@ -157,10 +253,17 @@ function buildSections(
   trickPrompt: string,
   deliveryCue: string
 ): TrackSection[] {
+  // Only the one chosen (non-itemised) trick may sit in a section cue; itemised tricks are added once by placement.
+  const fallbackTrick = (state.selectedTricks || []).length ? "" : trickPrompt;
   const structureId = state.picks.structure || "club-drop";
+  const presentKeys = sectionKeysFor(structureId, genreGroup);
   const applyExtras = (secIndex: number, base: string, placementKey?: string) => {
     const extras: string[] = [];
-    if (placementKey) extras.push(...getTricksForSection(state, placementKey));
+    if (placementKey) {
+      const tricks = getTricksForSection(state, placementKey, presentKeys);
+      if (tricks.length > 2) extras.push(...tricks.slice(0, 2), "more tricks in Style box");
+      else extras.push(...tricks);
+    }
     extras.push(...getTweakCueForSection(state, secIndex));
     return extras.length ? `${base}, ${extras.join(", ")}` : base;
   };
@@ -213,7 +316,7 @@ function buildSections(
         name: "Breakdown & Build",
         cue: applyExtras(
           2,
-          `Breakdown and Build, pads bloom wide, tension rising, ${trickPrompt || "filter sweep and pitched snare roll"}`,
+          `Breakdown and Build, pads bloom wide, tension rising, ${fallbackTrick || "filter sweep and pitched snare roll"}`,
           "build1"
         ),
         lines: isInstrumental
@@ -283,7 +386,7 @@ function buildSections(
       },
       {
         name: "Verse 2",
-        cue: applyExtras(3, `Verse 2, call and response ad-libs, ${trickPrompt || "tight pocket tension"}`, "break"),
+        cue: applyExtras(3, `Verse 2, call and response ad-libs, ${fallbackTrick || "tight pocket tension"}`, "break"),
         lines: isInstrumental
           ? ["(Counter-melody weaves through chopped percussion fills)"]
           : [
@@ -354,7 +457,7 @@ function buildSections(
     },
     {
       name: "Bridge",
-      cue: applyExtras(4, `Bridge, stripped bare then swelling hard, ${trickPrompt || "dramatic dynamic build"}`, "build1"),
+      cue: applyExtras(4, `Bridge, stripped bare then swelling hard, ${fallbackTrick || "dramatic dynamic build"}`, "build1"),
       lines: isInstrumental
         ? ["(Arrangement strips down to bare chords before climbing back)"]
         : ["(Stripped back, voice cracking)", "I don't need perfect — I just need real.", "(Band swells underneath)", "Let it break open so we can feel!"],
@@ -546,12 +649,12 @@ export function buildOutput(state: AppState): BuiltOutput {
       headerLines.push(`[Studio Tricks: ${trickSummary.join(" | ")}]`);
     }
     const tweakLines = (state.tweaks || []).map((tw) => `[Tweak ${tw.sectionName}: ${tw.customText || tw.tweakLabel}]`);
-    lyrics = trimToLimit([...headerLines, ...tweakLines, userLyrics].join("\n"), 5000);
+    lyrics = trimToLimit([...headerLines, ...tweakLines, normalizeUserLyrics(userLyrics)].join("\n"), 5000);
   } else {
     const lyricsLines: string[] = [];
     for (const sec of sections) {
       lyricsLines.push(`[${sec.cue}]`);
-      for (const line of sec.lines) lyricsLines.push(line);
+      for (const line of normalizeLyricLines(sec.lines)) lyricsLines.push(line);
       lyricsLines.push("");
     }
     lyrics = trimToLimit(lyricsLines.join("\n").trim(), 5000);

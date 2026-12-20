@@ -9,16 +9,17 @@ import {
   TWEAK_CHOICES,
   WILDCARDS,
 } from "./data";
-import { StudioIcon } from "./icons";
+import { pictureFor } from "./pictures";
 import { buildOutput } from "./promptEngine";
 import {
-  cardStyle,
   ControlRow,
   HeaderPlate,
-  METAL_BG,
-  panelStyle,
-  Screws,
-  VuMeter,
+  loadModePref,
+  Mode,
+  ModePref,
+  saveModePref,
+  SKIN_CSS,
+  systemMode,
 } from "./skin";
 import {
   exportBackupFile,
@@ -43,7 +44,7 @@ import {
   WildcardPick,
 } from "./types";
 
-const APP_VERSION = "v3";
+const APP_VERSION = "v4";
 
 type Screen = "home" | "wizard" | "output" | "layers" | "songs" | "edit" | "tweak";
 type OutputTab = "style" | "lyrics" | "exclude" | "title" | "tricks" | "suno";
@@ -65,31 +66,9 @@ const FRESH_STATE: AppState = {
   syncConfig: { enabled: false, url: "", anonKey: "", email: "", accessToken: "" },
 };
 
-const TOP_BTN: React.CSSProperties = {
-  background: "linear-gradient(180deg, #32353B 0%, #22252A 100%)",
-  color: "#E7ECEF",
-  border: "1px solid #3C4048",
-  borderRadius: 7,
-  padding: "5px 8px",
-  fontSize: 12,
-  fontWeight: 800,
-  cursor: "pointer",
-  letterSpacing: "0.02em",
-  whiteSpace: "nowrap",
-  boxShadow: "inset 0 1px 0 rgba(255,255,255,0.08), 0 1px 2px rgba(0,0,0,0.6)",
-};
+const TOP_BTN: React.CSSProperties = {};
 
-const PILL_BTN: React.CSSProperties = {
-  background: "linear-gradient(180deg, #282B31 0%, #1B1E23 100%)",
-  color: "#DCE3E8",
-  border: "1px solid #3B4048",
-  borderRadius: 8,
-  padding: "6px 10px",
-  fontSize: 12.5,
-  fontWeight: 800,
-  cursor: "pointer",
-  whiteSpace: "nowrap",
-};
+const PILL_BTN: React.CSSProperties = {};
 
 function canSpeak(): boolean {
   return typeof window !== "undefined" && "speechSynthesis" in window;
@@ -162,6 +141,11 @@ export default function App() {
   const [listening, setListening] = useState<boolean>(false);
   const [toast, setToast] = useState<string>("");
 
+  // Day / night skin: follow the system unless the header toggle overrides it (remembered)
+  const [modePref, setModePref] = useState<ModePref>(() => loadModePref());
+  const [sysMode, setSysMode] = useState<Mode>(() => systemMode());
+  const mode: Mode = modePref === "auto" ? sysMode : modePref;
+
   const toastTimer = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const recognitionRef = useRef<any>(null);
@@ -175,6 +159,26 @@ export default function App() {
   useEffect(() => {
     saveAppState(state);
   }, [state]);
+
+  useEffect(() => {
+    if (!window.matchMedia) return;
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = () => setSysMode(mq.matches ? "night" : "day");
+    mq.addEventListener?.("change", onChange);
+    return () => mq.removeEventListener?.("change", onChange);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-mode", mode);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", mode === "night" ? "#161413" : "#F4E7C8");
+  }, [mode]);
+
+  const toggleMode = () => {
+    const next: ModePref = mode === "day" ? "night" : "day";
+    setModePref(next);
+    saveModePref(next);
+  };
 
   useEffect(() => {
     saveLibrary(savedSongs);
@@ -817,23 +821,22 @@ export default function App() {
 
   return (
     <div
+      className="et-root"
+      data-mode={mode}
       style={{
         height: "100dvh",
         width: "100%",
         maxWidth: 460,
         margin: "0 auto",
-        background: METAL_BG,
-        color: "#F3F6F8",
-        fontFamily: "'Inter', 'SF Pro Rounded', system-ui, -apple-system, sans-serif",
         display: "flex",
         flexDirection: "column",
         overflow: "hidden",
         position: "relative",
         boxSizing: "border-box",
-        padding: "8px 10px 10px",
-        gap: 7,
       }}
     >
+      <style>{SKIN_CSS}</style>
+      <div className="et-stripes" aria-hidden="true" />
       <input
         ref={fileInputRef}
         type="file"
@@ -844,38 +847,36 @@ export default function App() {
 
       {/* TOP STUDIO HEADER PLATE + UTILITY ROW */}
       <div style={{ display: "flex", flexDirection: "column", gap: 5, flexShrink: 0 }}>
-        <HeaderPlate version={APP_VERSION} />
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(6, 1fr)", gap: 5 }}>
-          <button type="button" style={TOP_BTN} onClick={() => { stopSpeaking(); setScreen("home"); }}>
+        <HeaderPlate version={APP_VERSION} mode={mode} onToggleMode={toggleMode} />
+        <div className="et-tools">
+          <button type="button" className={"et-tool" + (screen === "home" ? " on" : "")} style={TOP_BTN} onClick={() => { stopSpeaking(); setScreen("home"); }}>
             Home
           </button>
           <button
             type="button"
-            style={{ ...TOP_BTN, borderColor: screen === "songs" ? "#4FE3D6" : "#3C4048" }}
+            className={"et-tool" + (screen === "songs" ? " on" : "")} style={TOP_BTN}
             onClick={() => { stopSpeaking(); setScreen("songs"); }}
           >
             Songs
           </button>
           <button
             type="button"
-            style={{ ...TOP_BTN, borderColor: screen === "edit" ? "#4FE3D6" : "#3C4048" }}
+            className={"et-tool" + (screen === "edit" ? " on" : "")} style={TOP_BTN}
             onClick={() => { stopSpeaking(); setEditIdx(activeTrackNum - 1); setScreen("edit"); }}
           >
             Edit
           </button>
           <button
             type="button"
-            style={{
-              ...TOP_BTN,
-              borderColor: initConfirm ? "#EF4444" : "#3C4048",
-              color: initConfirm ? "#FCA5A5" : "#E7ECEF",
-            }}
+            className={"et-tool" + (initConfirm ? " alert" : "")}
+            style={TOP_BTN}
             onClick={handleInitReset}
           >
             {initConfirm ? "Sure?" : "Init"}
           </button>
           <button
             type="button"
+            className="et-tool"
             style={TOP_BTN}
             onClick={() => setState((s) => ({ ...s, textSize: NEXT_SIZE[s.textSize] }))}
             title="Text size"
@@ -885,12 +886,8 @@ export default function App() {
           <button
             type="button"
             aria-label="Read card aloud"
-            style={{
-              ...TOP_BTN,
-              padding: "5px 7px",
-              borderColor: speaking ? "#4FE3D6" : "#3C4048",
-              color: speaking ? "#4FE3D6" : "#E7ECEF",
-            }}
+            className={"et-tool" + (speaking ? " on" : "")}
+            style={TOP_BTN}
             onClick={toggleSpeak}
             title="Read aloud"
           >
@@ -899,92 +896,37 @@ export default function App() {
         </div>
       </div>
 
-      {/* 8-TRACK LED FADER STRIP + FULL PLAIN-ENGLISH TRACK NAME */}
-      <div style={{ ...panelStyle, padding: "7px 10px 6px", flexShrink: 0 }}>
-        <Screws inset={4} />
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(8, 1fr)", gap: 5, marginBottom: 5 }}>
-          {([1, 2, 3, 4, 5, 6, 7, 8] as TrackNum[]).map((num) => {
-            const st = trackStatus[num];
-            const ledColor = st === "current" ? "#F59E0B" : st === "done" ? "#10B981" : "#2D3138";
-            const glow =
-              st === "current"
-                ? "0 0 8px rgba(245,158,11,0.85)"
-                : st === "done"
-                ? "0 0 6px rgba(16,185,129,0.75)"
-                : "none";
-            return (
-              <button
-                key={num}
-                type="button"
-                onClick={() => {
-                  const idx = activeSteps.findIndex((s) => s.track === num);
-                  if (idx >= 0) {
-                    setScreen("wizard");
-                    goToStep(idx);
-                  }
-                }}
-                style={{
-                  background: st === "current" ? "#26221B" : "#15171B",
-                  border: st === "current" ? "1px solid #B47A1E" : "1px solid #2A2D33",
-                  borderRadius: 6,
-                  padding: "4px 2px 3px",
-                  display: "flex",
-                  flexDirection: "column",
-                  alignItems: "center",
-                  gap: 3,
-                  cursor: "pointer",
-                }}
-              >
-                <span style={{ width: "70%", height: 5, borderRadius: 3, background: ledColor, boxShadow: glow }} />
-                <span
-                  style={{
-                    fontSize: 11,
-                    fontWeight: 900,
-                    color: st === "current" ? "#FDE68A" : st === "done" ? "#A7F3D0" : "#7A828D",
-                  }}
-                >
-                  {num}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            fontSize: Math.round(13 * scale),
-            fontWeight: 800,
-            color: "#D8E4E8",
-            letterSpacing: "0.01em",
-          }}
-        >
-          <span>Track {activeTrackNum} · {TRACK_LABELS[activeTrackNum].name}</span>
-          <span style={{ fontSize: 11, color: "#7E8C96", fontWeight: 700 }}>
-            {APP_VERSION} {state.miniMode ? "· MINI" : ""}
-          </span>
-        </div>
+      {/* 1 TO 8 STICKER STEPS + TRACK NAME */}
+      <div className="et-steps">
+        {([1, 2, 3, 4, 5, 6, 7, 8] as TrackNum[]).map((num) => {
+          const st = trackStatus[num];
+          return (
+            <button
+              key={num}
+              type="button"
+              className={"et-step" + (st === "current" ? " now" : st === "done" ? " done" : "")}
+              aria-label={"Track " + num + ", " + TRACK_LABELS[num].name}
+              aria-current={st === "current" ? "step" : undefined}
+              onClick={() => {
+                const idx = activeSteps.findIndex((s) => s.track === num);
+                if (idx >= 0) {
+                  setScreen("wizard");
+                  goToStep(idx);
+                }
+              }}
+            >
+              {num}
+            </button>
+          );
+        })}
+      </div>
+      <div className="et-trackname">
+        <span>Track {activeTrackNum} · {TRACK_LABELS[activeTrackNum].name}</span>
+        <small>{APP_VERSION}{state.miniMode ? " · MINI" : ""}</small>
       </div>
 
       {/* MAIN STATIC STUDIO CARD (ZERO SCROLLING) */}
-      <div
-        style={{
-          ...cardStyle,
-          flex: 1,
-          minHeight: 0,
-          display: "flex",
-          flexDirection: "column",
-          overflow: "hidden",
-          padding: "10px 18px",
-        }}
-      >
-        <div style={{ position: "absolute", left: 5, top: "50%", transform: "translateY(-50%)", pointerEvents: "none" }}>
-          <VuMeter level={screen === "output" ? 9 : 6} />
-        </div>
-        <div style={{ position: "absolute", right: 5, top: "50%", transform: "translateY(-50%)", pointerEvents: "none" }}>
-          <VuMeter level={screen === "output" ? 9 : 6} flip />
-        </div>
+      <div className="et-main">
 
         {/* === HOME SCREEN === */}
         {screen === "home" && (
@@ -999,14 +941,14 @@ export default function App() {
               padding: "6px 4px",
             }}
           >
-            <div style={{ width: "86%", maxWidth: 250, height: 155 }}>
-              <StudioIcon name="home" />
+            <div className="et-pic" style={{ flex: "0 1 250px" }}>
+              <img src={pictureFor("home")} alt="" />
             </div>
             <div>
-              <h1 style={{ margin: "0 0 6px", fontSize: Math.round(25 * scale), fontWeight: 900, color: "#F6FAFC" }}>
+              <h1 style={{ margin: "0 0 6px", fontSize: Math.round(25 * scale), fontWeight: 900, color: "var(--text)" }}>
                 Eight Track Studio
               </h1>
-              <p style={{ margin: 0, fontSize: Math.round(15 * scale), lineHeight: 1.4, color: "#B4C2CC" }}>
+              <p style={{ margin: 0, fontSize: Math.round(15 * scale), lineHeight: 1.4, color: "var(--muted)" }}>
                 Build a pro Suno track one clear picture at a time. No scrolling. Press OK to move forward.
               </p>
             </div>
@@ -1015,15 +957,15 @@ export default function App() {
                 type="button"
                 style={{
                   ...PILL_BTN,
-                  borderColor: state.miniMode ? "#10B981" : "#3B4048",
-                  color: state.miniMode ? "#6EE7B7" : "#DCE3E8",
+                  borderColor: state.miniMode ? "#2F6B2A" : "var(--line)",
+                  color: state.miniMode ? "var(--text)" : "var(--text)",
                 }}
                 onClick={() => setState((s) => ({ ...s, miniMode: !s.miniMode }))}
               >
                 Mini Mode: {state.miniMode ? "ON" : "OFF"}
               </button>
               {savedSongs.length > 0 && (
-                <button type="button" style={PILL_BTN} onClick={() => setScreen("songs")}>
+                <button type="button" className="et-btn" onClick={() => setScreen("songs")}>
                   Saved Songs ({savedSongs.length})
                 </button>
               )}
@@ -1034,21 +976,12 @@ export default function App() {
         {/* === WIZARD STEP SCREEN === */}
         {screen === "wizard" && currentStep && (
           <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 6 }}>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-              <button type="button" onClick={stepBack} style={{ ...PILL_BTN, padding: "4px 9px", fontSize: 12 }}>
-                ← Back
+            <div className="et-qrow">
+              <button type="button" className="et-back" onClick={stepBack}>
+                ‹ Back
               </button>
               <div style={{ textAlign: "center", flex: 1, minWidth: 0 }}>
-                <div
-                  style={{
-                    fontSize: Math.round(14.5 * scale),
-                    fontWeight: 800,
-                    color: "#9BF5EC",
-                    whiteSpace: "nowrap",
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                  }}
-                >
+                <div className="et-q" style={{ fontSize: Math.round(23 * scale) }}>
                   {currentStep.id === "trickPlacement"
                     ? `Place Trick ${placeIdx + 1} of ${state.selectedTricks.length}`
                     : currentStep.question}
@@ -1058,35 +991,26 @@ export default function App() {
                 <button
                   type="button"
                   onClick={triggerWildcard}
-                  style={{ ...PILL_BTN, padding: "4px 9px", fontSize: 12, borderColor: "#A855F7", color: "#E9D5FF" }}
+                  className="et-wild"
                 >
-                  ⚡ Wild
+                  Wild
                 </button>
               ) : (
-                <span style={{ width: 58 }} />
+                <span className="et-wildspacer" />
               )}
             </div>
 
             {currentStep.multiPick && state.selectedTricks.length > 0 && (
-              <div style={{ display: "flex", gap: 5, flexWrap: "wrap", justifyContent: "center", maxHeight: 54, overflow: "hidden" }}>
+              <div className="et-tags" style={{ maxHeight: 76, overflow: "hidden" }}>
                 {state.selectedTricks.map((t, idx) => (
                   <button
                     key={t.id}
                     type="button"
+                    className="et-tag"
                     onClick={() => removeTrick(t.id)}
-                    style={{
-                      background: "#132B29",
-                      border: "1px solid #2DD4BF",
-                      color: "#CCFBF1",
-                      borderRadius: 12,
-                      padding: "2px 8px",
-                      fontSize: 11.5,
-                      fontWeight: 800,
-                      cursor: "pointer",
-                    }}
                     title="Tap to remove"
                   >
-                    {idx + 1}. {t.label.slice(0, 18)} ×
+                    <b style={idx === state.selectedTricks.length - 1 ? { background: "#A83326", color: "#FFF8E8" } : undefined}>{idx + 1}</b> {t.label.length > 26 ? t.label.slice(0, 25) + "…" : t.label} ×
                   </button>
                 ))}
               </div>
@@ -1094,16 +1018,8 @@ export default function App() {
 
             {currentStep.id === "trickPlacement" && state.selectedTricks[placeIdx] && (
               <div
-                style={{
-                  background: "#1B1628",
-                  border: "1px solid #7C3AED",
-                  borderRadius: 8,
-                  padding: "5px 10px",
-                  textAlign: "center",
-                  fontSize: Math.round(13.5 * scale),
-                  fontWeight: 800,
-                  color: "#E9D5FF",
-                }}
+                className="et-place"
+                style={{ fontSize: Math.round(16 * scale) }}
               >
                 {state.selectedTricks[placeIdx].label}
               </div>
@@ -1111,7 +1027,7 @@ export default function App() {
 
             {customEditing ? (
               <div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "center", gap: 10 }}>
-                <div style={{ fontSize: Math.round(15 * scale), fontWeight: 800, color: "#E2F1F5", textAlign: "center" }}>
+                <div style={{ fontSize: Math.round(15 * scale), fontWeight: 800, color: "var(--text)", textAlign: "center" }}>
                   Type or speak your idea:
                 </div>
                 <textarea
@@ -1123,9 +1039,9 @@ export default function App() {
                   style={{
                     width: "100%",
                     boxSizing: "border-box",
-                    background: "#0B0D10",
-                    color: "#F8FAFC",
-                    border: "1px solid #38BDF8",
+                    background: "#FFFDF6",
+                    color: "#1B1714",
+                    border: "2.5px solid #1B1714",
                     borderRadius: 10,
                     padding: 12,
                     fontSize: Math.round(16 * scale),
@@ -1140,8 +1056,8 @@ export default function App() {
                     style={{
                       ...PILL_BTN,
                       alignSelf: "center",
-                      borderColor: listening ? "#EF4444" : "#38BDF8",
-                      color: listening ? "#FCA5A5" : "#BAE6FD",
+                      borderColor: listening ? "#A83326" : "var(--text)",
+                      color: listening ? "#A83326" : "var(--text)",
                     }}
                   >
                     {listening ? "🎙 Listening… tap to stop" : "🎙 Speak Idea"}
@@ -1150,7 +1066,7 @@ export default function App() {
               </div>
             ) : lyricsEditing ? (
               <div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "center", gap: 8 }}>
-                <div style={{ fontSize: Math.round(13.5 * scale), color: "#9BF5EC", textAlign: "center", fontWeight: 700 }}>
+                <div style={{ fontSize: Math.round(13.5 * scale), color: "var(--text)", textAlign: "center", fontWeight: 700 }}>
                   Use [square brackets] for cues, (round) for ad-libs
                 </div>
                 <textarea
@@ -1162,9 +1078,9 @@ export default function App() {
                   style={{
                     width: "100%",
                     boxSizing: "border-box",
-                    background: "#0B0D10",
-                    color: "#F8FAFC",
-                    border: "1px solid #4FE3D6",
+                    background: "#FFFDF6",
+                    color: "#1B1714",
+                    border: "2.5px solid #1B1714",
                     borderRadius: 10,
                     padding: 10,
                     fontSize: Math.round(14.5 * scale),
@@ -1180,8 +1096,8 @@ export default function App() {
                     style={{
                       ...PILL_BTN,
                       alignSelf: "center",
-                      borderColor: listening ? "#EF4444" : "#4FE3D6",
-                      color: listening ? "#FCA5A5" : "#CCFBF1",
+                      borderColor: listening ? "#A83326" : "var(--text)",
+                      color: listening ? "#A83326" : "var(--stickerText)",
                     }}
                   >
                     {listening ? "🎙 Listening… tap to stop" : "🎙 Speak Lyrics"}
@@ -1196,47 +1112,41 @@ export default function App() {
                   display: "flex",
                   flexDirection: "column",
                   alignItems: "center",
-                  justifyContent: "space-around",
                   textAlign: "center",
-                  gap: 6,
+                  gap: 0,
                 }}
               >
-                <div style={{ width: "84%", maxWidth: 235, height: currentStep.multiPick && state.selectedTricks.length ? 128 : 162 }}>
-                  <StudioIcon
-                    name={wildPreview ? "wild" : currentChoice?.id || currentChoice?.icon || "custom"}
-                    fallback={currentChoice?.icon}
-                    wildLabel={wildPreview?.label}
+                <div className="et-pic">
+                  <img
+                    src={pictureFor(
+                      wildPreview ? "wild" : currentStep.id === "trickPlacement" ? (TRICK_PLACEMENTS[safeChoiceIdx]?.label || currentChoice?.id || "console") : currentChoice?.id || "custom",
+                      currentChoice?.icon
+                    )}
+                    alt=""
                   />
                 </div>
                 <div style={{ padding: "0 4px" }}>
                   <div
+                    className="et-title"
                     style={{
-                      fontSize: Math.round(21 * scale),
-                      fontWeight: 900,
-                      color: wildPreview
-                        ? "#E9D5FF"
-                        : currentChoice?.id === DONE_MOVE_ON.id
-                        ? "#6EE7B7"
-                        : "#FFFFFF",
-                      lineHeight: 1.2,
-                      marginBottom: 5,
+                      fontSize: Math.round(28 * scale),
+                      color: undefined,
                     }}
                   >
                     {wildPreview ? `⚡ ${wildPreview.label}` : currentChoice?.label}
                   </div>
                   <div
+                    className="et-desc"
                     style={{
-                      fontSize: Math.round(14.5 * scale),
-                      color: "#B9C7D1",
-                      lineHeight: 1.35,
-                      maxWidth: 320,
-                      margin: "0 auto",
+                      fontSize: Math.round(18.5 * scale),
+                      maxWidth: 330,
+                      margin: "5px auto 0",
                     }}
                   >
                     {wildPreview ? wildPreview.desc : currentChoice?.desc}
                   </div>
                 </div>
-                <div style={{ fontSize: 12, fontWeight: 700, color: "#6F7F8A" }}>
+                <div className="et-count">
                   {wildPreview
                     ? "Wildcard · OK accepts · ‹ › cancels"
                     : `${safeChoiceIdx + 1} of ${currentChoices.length}${currentStep.multiPick ? " · OK adds · Done is last" : ""}`}
@@ -1249,7 +1159,7 @@ export default function App() {
         {/* === OUTPUT SCREEN === */}
         {screen === "output" && (
           <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", gap: 7 }}>
-            <div style={{ display: "flex", gap: 4, flexWrap: "nowrap", justifyContent: "space-between" }}>
+            <div className="et-tabs">
               {(
                 [
                   { id: "style", label: "Style" },
@@ -1264,17 +1174,7 @@ export default function App() {
                   key={tab.id}
                   type="button"
                   onClick={() => setOutTab(tab.id)}
-                  style={{
-                    flex: 1,
-                    background: outTab === tab.id ? "#183333" : "#15181C",
-                    color: outTab === tab.id ? "#5EEAD4" : "#9AA8B3",
-                    border: outTab === tab.id ? "1px solid #2DD4BF" : "1px solid #2C3138",
-                    borderRadius: 7,
-                    padding: "6px 4px",
-                    fontSize: 12,
-                    fontWeight: 800,
-                    cursor: "pointer",
-                  }}
+                  className={"et-tab" + (outTab === tab.id ? " on" : "")}
                 >
                   {copiedKey === tab.id ? "✓ " : ""}
                   {tab.label}
@@ -1284,15 +1184,8 @@ export default function App() {
 
             {outTab === "suno" ? (
               <div
+                className="et-box"
                 style={{
-                  flex: 1,
-                  minHeight: 0,
-                  background: "#0C0E11",
-                  border: "1px solid #2A3038",
-                  borderRadius: 10,
-                  padding: 10,
-                  display: "flex",
-                  flexDirection: "column",
                   justifyContent: "space-between",
                   gap: 8,
                 }}
@@ -1300,9 +1193,9 @@ export default function App() {
                 {state.sunoAuth.accessToken && state.sunoAuth.proxyUrl ? (
                   <>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                      <span style={{ fontSize: 13, fontWeight: 800, color: "#6EE7B7" }}>✓ Signed in with Suno</span>
+                      <span style={{ fontSize: 13, fontWeight: 800, color: "var(--text)" }}>✓ Signed in with Suno</span>
                       {sunoCredits !== null && (
-                        <span style={{ fontSize: 12, color: "#9BF5EC", fontWeight: 700 }}>{sunoCredits} credits left</span>
+                        <span style={{ fontSize: 12, color: "var(--text)", fontWeight: 700 }}>{sunoCredits} credits left</span>
                       )}
                     </div>
                     <button
@@ -1310,8 +1203,8 @@ export default function App() {
                       disabled={sunoBusy}
                       onClick={handleMakeInSuno}
                       style={{
-                        background: "linear-gradient(180deg, #10B981 0%, #059669 100%)",
-                        color: "#052E16",
+                        background: "#F0BE3C",
+                        color: "#1B1714",
                         border: "none",
                         borderRadius: 10,
                         padding: "11px 14px",
@@ -1324,19 +1217,19 @@ export default function App() {
                     </button>
                     <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                       {sunoClips.slice(0, 2).map((clip) => (
-                        <div key={clip.id} style={{ background: "#15191F", border: "1px solid #2D3540", borderRadius: 8, padding: 6 }}>
-                          <div style={{ fontSize: 12, fontWeight: 800, color: "#E2E8F0", marginBottom: 4 }}>{clip.title}</div>
+                        <div key={clip.id} style={{ background: "var(--sticker)", border: "2px solid var(--line)", borderRadius: 8, padding: 6 }}>
+                          <div style={{ fontSize: 12, fontWeight: 800, color: "var(--text)", marginBottom: 4 }}>{clip.title}</div>
                           {clip.audioUrl ? (
                             <audio controls src={clip.audioUrl} style={{ width: "100%", height: 32 }} />
                           ) : (
-                            <div style={{ fontSize: 11.5, color: "#94A3B8" }}>Status: {clip.status}</div>
+                            <div style={{ fontSize: 11.5, color: "var(--muted)" }}>Status: {clip.status}</div>
                           )}
                         </div>
                       ))}
                     </div>
                     <button
                       type="button"
-                      style={{ ...PILL_BTN, alignSelf: "flex-end", fontSize: 11 }}
+                      className="et-btn" style={{ alignSelf: "flex-end", fontSize: 11 }}
                       onClick={() => setState((s) => ({ ...s, sunoAuth: { ...s.sunoAuth, accessToken: "" } }))}
                     >
                       Sign out
@@ -1344,11 +1237,11 @@ export default function App() {
                   </>
                 ) : (
                   <>
-                    <div style={{ fontSize: Math.round(13.5 * scale), color: "#DCE6EC", lineHeight: 1.4 }}>
-                      <strong style={{ color: "#5EEAD4" }}>Ready now:</strong> Tap <strong>Open in Suno</strong> below, then tap <strong>Copy next</strong> to paste Lyrics → Style → {state.miniMode ? "" : "Exclude → "}Title in order.
+                    <div style={{ fontSize: Math.round(13.5 * scale), color: "var(--text)", lineHeight: 1.4 }}>
+                      <strong style={{ color: "var(--text)" }}>Ready now:</strong> Tap <strong>Open in Suno</strong> below, then tap <strong>Copy next</strong> to paste Lyrics → Style → {state.miniMode ? "" : "Exclude → "}Title in order.
                     </div>
-                    <div style={{ borderTop: "1px solid #232830", paddingTop: 8, display: "flex", flexDirection: "column", gap: 6 }}>
-                      <div style={{ fontSize: 12, fontWeight: 800, color: "#94A3B8" }}>
+                    <div style={{ borderTop: "2px solid var(--line)", paddingTop: 8, display: "flex", flexDirection: "column", gap: 6 }}>
+                      <div style={{ fontSize: 12, fontWeight: 800, color: "var(--muted)" }}>
                         Optional direct Suno OAuth (needs your Vercel proxy URL):
                       </div>
                       <input
@@ -1356,9 +1249,9 @@ export default function App() {
                         onChange={(e) => setProxyDraft(e.target.value)}
                         placeholder="https://your-eight-track.vercel.app"
                         style={{
-                          background: "#13171D",
-                          color: "#F8FAFC",
-                          border: "1px solid #334155",
+                          background: "#FFFDF6",
+                          color: "#1B1714",
+                          border: "2px solid var(--line)",
                           borderRadius: 7,
                           padding: "7px 9px",
                           fontSize: 12.5,
@@ -1368,7 +1261,7 @@ export default function App() {
                         type="button"
                         disabled={sunoBusy}
                         onClick={handleSignInSuno}
-                        style={{ ...PILL_BTN, borderColor: "#38BDF8", color: "#BAE6FD" }}
+                        className="et-btn"
                       >
                         {sunoBusy ? "Connecting…" : "Sign in with Suno"}
                       </button>
@@ -1377,130 +1270,62 @@ export default function App() {
                 )}
               </div>
             ) : (
-              <div
-                style={{
-                  flex: 1,
-                  minHeight: 0,
-                  background: "#0B0D10",
-                  border: "1px solid #282E36",
-                  borderRadius: 10,
-                  padding: "9px 11px",
-                  display: "flex",
-                  flexDirection: "column",
-                  justifyContent: "space-between",
-                  overflow: "hidden",
-                }}
-              >
+              <div className="et-box">
+                <div className="et-boxlabel">
+                  <b>{outTab === "style" ? "Style box" : outTab === "lyrics" ? "Lyrics box" : outTab === "exclude" ? "Exclude box" : outTab === "title" ? "Title" : "Studio tricks"}</b>
+                  <span>{currentOutLimit > 0 ? currentOutText.length + " / " + currentOutLimit : output.trickSummary.length + " tricks"}</span>
+                </div>
                 <div
+                  className="et-boxtext"
                   style={{
-                    fontSize: Math.round(13.5 * scale),
-                    lineHeight: 1.4,
-                    color: "#E7EFF4",
+                    fontSize: Math.round(16.5 * scale),
+                    lineHeight: 1.45,
                     whiteSpace: "pre-wrap",
-                    overflow: "hidden",
-                    display: "-webkit-box",
-                    WebkitLineClamp: 9,
-                    WebkitBoxOrient: "vertical",
                   }}
                 >
                   {currentOutText}
                 </div>
-                <div
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    paddingTop: 6,
-                    borderTop: "1px solid #1E242B",
-                    fontSize: 11.5,
-                    color: "#7E8F9C",
-                    fontWeight: 700,
-                  }}
-                >
-                  <span>
-                    {currentOutLimit > 0 ? `${currentOutText.length} / ${currentOutLimit} chars` : `${output.trickSummary.length} tricks`}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => copyText(currentOutText, outTab.toUpperCase(), outTab)}
-                    style={{
-                      ...PILL_BTN,
-                      padding: "4px 10px",
-                      fontSize: 12,
-                      borderColor: copiedKey === outTab ? "#10B981" : "#3B4048",
-                      color: copiedKey === outTab ? "#6EE7B7" : "#E2E8F0",
-                    }}
-                  >
-                    {copiedKey === outTab ? "✓ Copied" : `Copy ${outTab}`}
-                  </button>
-                </div>
               </div>
             )}
 
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 7 }}>
+            <div className="et-actions">
               <button
                 type="button"
+                className={"et-act" + (copiedKey === outTab ? "" : " primary")}
+                onClick={() => copyText(currentOutText, outTab.toUpperCase(), outTab)}
+              >
+                {copiedKey === outTab ? "✓ Copied" : outTab === "suno" ? "Copy all" : "Copy " + outTab}
+              </button>
+              <button
+                type="button"
+                className="et-act"
                 onClick={handleOpenInSuno}
-                style={{
-                  background: "linear-gradient(180deg, #F59E0B 0%, #D97706 100%)",
-                  color: "#1C1917",
-                  border: "none",
-                  borderRadius: 9,
-                  padding: "10px 8px",
-                  fontSize: 13.5,
-                  fontWeight: 900,
-                  cursor: "pointer",
-                }}
               >
                 Open in Suno ↗
               </button>
-              <button
-                type="button"
-                onClick={handleCopyNext}
-                style={{
-                  background: "linear-gradient(180deg, #10B981 0%, #059669 100%)",
-                  color: "#052E16",
-                  border: "none",
-                  borderRadius: 9,
-                  padding: "10px 8px",
-                  fontSize: 13.5,
-                  fontWeight: 900,
-                  cursor: "pointer",
-                }}
-              >
-                Copy next: {copyOrder[copyStep % copyOrder.length]?.label} ({(copyStep % copyOrder.length) + 1}/{copyOrder.length})
-              </button>
             </div>
 
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 5 }}>
+            <div className="et-mini">
               <button
                 type="button"
-                style={PILL_BTN}
+                className="et-mini-btn"
                 onClick={() => { setTweakStage("section"); setTweakSecIdx(0); setScreen("tweak"); }}
               >
                 Tweak
               </button>
-              <button type="button" style={PILL_BTN} onClick={() => { setLayerIdx(0); setScreen("layers"); }}>
+              <button type="button" className="et-mini-btn" onClick={() => { setLayerIdx(0); setScreen("layers"); }}>
                 Layers
               </button>
               <button
                 type="button"
-                style={{
-                  ...PILL_BTN,
-                  borderColor: isCurrentSavedFav ? "#F59E0B" : "#3B4048",
-                  color: isCurrentSavedFav ? "#FDE68A" : "#DCE3E8",
-                }}
+                className={"et-mini-btn" + (isCurrentSavedFav ? " on" : "")}
                 onClick={() => saveCurrentSong(true)}
               >
                 {isCurrentSavedFav ? "★ Saved" : "☆ Save"}
               </button>
               <button
                 type="button"
-                style={{
-                  ...PILL_BTN,
-                  borderColor: state.miniMode ? "#10B981" : "#3B4048",
-                  color: state.miniMode ? "#6EE7B7" : "#DCE3E8",
-                }}
+                className={"et-mini-btn" + (state.miniMode ? " on" : "")}
                 onClick={() => {
                   setState((s) => ({ ...s, miniMode: !s.miniMode }));
                   if (!state.miniMode && outTab === "exclude") setOutTab("style");
@@ -1517,32 +1342,32 @@ export default function App() {
         {screen === "layers" && output.layerCards[layerIdx] && (
           <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", justifyContent: "space-between", textAlign: "center", gap: 6 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <button type="button" style={{ ...PILL_BTN, padding: "4px 9px", fontSize: 12 }} onClick={() => setScreen("output")}>
+              <button type="button" className="et-btn" style={{ padding: "4px 9px", fontSize: 12 }} onClick={() => setScreen("output")}>
                 ← Output
               </button>
-              <span style={{ fontSize: 13, fontWeight: 800, color: "#9BF5EC" }}>
+              <span style={{ fontSize: 13, fontWeight: 800, color: "var(--text)" }}>
                 Layer Workflow · {layerIdx + 1} of {output.layerCards.length}
               </span>
               <span style={{ width: 58 }} />
             </div>
-            <div style={{ width: "78%", maxWidth: 210, height: 122, margin: "0 auto" }}>
-              <StudioIcon name={output.layerCards[layerIdx].icon} />
+            <div className="et-pic et-pic-sm">
+              <img className="et-pic-img" src={pictureFor(output.layerCards[layerIdx].icon)} alt="" />
             </div>
             <div>
-              <div style={{ fontSize: Math.round(19 * scale), fontWeight: 900, color: "#FFFFFF", marginBottom: 4 }}>
+              <div style={{ fontSize: Math.round(19 * scale), fontWeight: 900, color: "var(--text)", marginBottom: 4 }}>
                 {output.layerCards[layerIdx].title}
               </div>
-              <div style={{ fontSize: Math.round(13.5 * scale), color: "#A9BAC6", marginBottom: 6 }}>
+              <div style={{ fontSize: Math.round(13.5 * scale), color: "var(--muted)", marginBottom: 6 }}>
                 {output.layerCards[layerIdx].subtitle}
               </div>
               <div
                 style={{
-                  background: "#0B0D10",
-                  border: "1px solid #262E36",
+                  background: "var(--sticker)",
+                  border: "2px solid var(--line)",
                   borderRadius: 8,
                   padding: "7px 9px",
                   fontSize: 12,
-                  color: "#CFE2EC",
+                  color: "var(--stickerText)",
                   lineHeight: 1.35,
                   maxHeight: 68,
                   overflow: "hidden",
@@ -1560,7 +1385,7 @@ export default function App() {
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
               <button
                 type="button"
-                style={{ ...PILL_BTN, padding: "4px 9px", fontSize: 12 }}
+                className="et-btn" style={{ padding: "4px 9px", fontSize: 12 }}
                 onClick={() => setScreen(Object.keys(state.picks).length ? "output" : "home")}
               >
                 ← Back
@@ -1571,8 +1396,8 @@ export default function App() {
                   ...PILL_BTN,
                   padding: "4px 10px",
                   fontSize: 12,
-                  borderColor: favOnly ? "#F59E0B" : "#3B4048",
-                  color: favOnly ? "#FDE68A" : "#DCE3E8",
+                  borderColor: favOnly ? "#E07B2A" : "var(--line)",
+                  color: favOnly ? "#7A4A00" : "var(--text)",
                 }}
                 onClick={() => { setFavOnly((f) => !f); setSongIdx(0); }}
               >
@@ -1584,7 +1409,7 @@ export default function App() {
                   ...PILL_BTN,
                   padding: "4px 9px",
                   fontSize: 12,
-                  borderColor: state.syncConfig.enabled ? "#10B981" : "#3B4048",
+                  borderColor: state.syncConfig.enabled ? "#2F6B2A" : "var(--line)",
                 }}
                 onClick={() => setShowSyncModal(true)}
               >
@@ -1594,54 +1419,54 @@ export default function App() {
 
             {showSyncModal ? (
               <div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "center", gap: 7 }}>
-                <div style={{ fontSize: 14, fontWeight: 900, color: "#9BF5EC" }}>
+                <div style={{ fontSize: 14, fontWeight: 900, color: "var(--text)" }}>
                   Optional Cloud Sync (Off by default)
                 </div>
-                <div style={{ fontSize: 12, color: "#A9BAC6", lineHeight: 1.35 }}>
+                <div style={{ fontSize: 12, color: "var(--muted)", lineHeight: 1.35 }}>
                   Your songs already save free on this device. Only turn this on if you connect your own Supabase project.
                 </div>
                 <input
                   value={syncUrlDraft}
                   onChange={(e) => setSyncUrlDraft(e.target.value)}
                   placeholder="Supabase Project URL"
-                  style={{ background: "#0B0D10", color: "#F8FAFC", border: "1px solid #334155", borderRadius: 7, padding: "6px 8px", fontSize: 12 }}
+                  style={{ background: "#FFFDF6", color: "#1B1714", border: "2px solid var(--line)", borderRadius: 7, padding: "6px 8px", fontSize: 12 }}
                 />
                 <input
                   value={syncKeyDraft}
                   onChange={(e) => setSyncKeyDraft(e.target.value)}
                   placeholder="Supabase Anon Key"
-                  style={{ background: "#0B0D10", color: "#F8FAFC", border: "1px solid #334155", borderRadius: 7, padding: "6px 8px", fontSize: 12 }}
+                  style={{ background: "#FFFDF6", color: "#1B1714", border: "2px solid var(--line)", borderRadius: 7, padding: "6px 8px", fontSize: 12 }}
                 />
                 <input
                   value={syncEmailDraft}
                   onChange={(e) => setSyncEmailDraft(e.target.value)}
                   placeholder="Your email for magic link"
-                  style={{ background: "#0B0D10", color: "#F8FAFC", border: "1px solid #334155", borderRadius: 7, padding: "6px 8px", fontSize: 12 }}
+                  style={{ background: "#FFFDF6", color: "#1B1714", border: "2px solid var(--line)", borderRadius: 7, padding: "6px 8px", fontSize: 12 }}
                 />
                 <div style={{ display: "flex", gap: 6 }}>
-                  <button type="button" disabled={syncBusy} style={{ ...PILL_BTN, flex: 1, borderColor: "#10B981", color: "#6EE7B7" }} onClick={handleSendMagicLink}>
+                  <button type="button" disabled={syncBusy} className="et-btn" style={{ flex: 1, borderColor: "#2F6B2A", color: "var(--stickerText)" }} onClick={handleSendMagicLink}>
                     Send Magic Link
                   </button>
                   {state.syncConfig.accessToken && (
-                    <button type="button" disabled={syncBusy} style={PILL_BTN} onClick={handleSyncNow}>
+                    <button type="button" disabled={syncBusy} className="et-btn" onClick={handleSyncNow}>
                       Sync Now
                     </button>
                   )}
-                  <button type="button" style={PILL_BTN} onClick={() => setShowSyncModal(false)}>
+                  <button type="button" className="et-btn" onClick={() => setShowSyncModal(false)}>
                     Close
                   </button>
                 </div>
               </div>
             ) : currentSavedSong ? (
               <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "space-around", textAlign: "center" }}>
-                <div style={{ width: "70%", maxWidth: 185, height: 112 }}>
-                  <StudioIcon name={currentSavedSong.snapshot.picks.genre || "home"} />
+                <div className="et-pic et-pic-sm">
+                  <img className="et-pic-img" src={pictureFor(currentSavedSong.snapshot.picks.genre || "home")} alt="" />
                 </div>
                 <div>
-                  <div style={{ fontSize: Math.round(20 * scale), fontWeight: 900, color: "#FFFFFF" }}>
+                  <div style={{ fontSize: Math.round(20 * scale), fontWeight: 900, color: "var(--text)" }}>
                     {currentSavedSong.title}
                   </div>
-                  <div style={{ fontSize: 12.5, color: "#94A3B8", marginTop: 4 }}>
+                  <div style={{ fontSize: 12.5, color: "var(--muted)", marginTop: 4 }}>
                     {currentSavedSong.genreLabel} · {currentSavedSong.bpm} BPM · {currentSavedSong.musicalKey} ({safeSongIdx + 1}/{visibleSongs.length})
                   </div>
                 </div>
@@ -1650,8 +1475,8 @@ export default function App() {
                     type="button"
                     style={{
                       ...PILL_BTN,
-                      borderColor: currentSavedSong.favourite ? "#F59E0B" : "#3B4048",
-                      color: currentSavedSong.favourite ? "#FDE68A" : "#DCE3E8",
+                      borderColor: currentSavedSong.favourite ? "#E07B2A" : "var(--line)",
+                      color: currentSavedSong.favourite ? "#7A4A00" : "var(--text)",
                     }}
                     onClick={() => {
                       setSavedSongs((list) =>
@@ -1665,8 +1490,8 @@ export default function App() {
                     type="button"
                     style={{
                       ...PILL_BTN,
-                      borderColor: delConfirmId === currentSavedSong.id ? "#EF4444" : "#3B4048",
-                      color: delConfirmId === currentSavedSong.id ? "#FCA5A5" : "#DCE3E8",
+                      borderColor: delConfirmId === currentSavedSong.id ? "#A83326" : "var(--line)",
+                      color: delConfirmId === currentSavedSong.id ? "#A83326" : "var(--text)",
                     }}
                     onClick={() => {
                       if (delConfirmId !== currentSavedSong.id) {
@@ -1685,11 +1510,11 @@ export default function App() {
               </div>
             ) : (
               <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", textAlign: "center", gap: 10 }}>
-                <div style={{ width: 150, height: 105 }}>
-                  <StudioIcon name="home" />
+                <div className="et-pic et-pic-sm">
+                  <img className="et-pic-img" src={pictureFor("home")} alt="" />
                 </div>
-                <div style={{ fontSize: 16, fontWeight: 800, color: "#CBD5E1" }}>No saved songs yet</div>
-                <div style={{ fontSize: 13, color: "#8899A6" }}>
+                <div style={{ fontSize: 16, fontWeight: 800, color: "var(--text)" }}>No saved songs yet</div>
+                <div style={{ fontSize: 13, color: "var(--muted)" }}>
                   Finish a track and tap ☆ Save to keep it here on your device.
                 </div>
               </div>
@@ -1698,7 +1523,7 @@ export default function App() {
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 7 }}>
               <button
                 type="button"
-                style={PILL_BTN}
+                className="et-btn"
                 onClick={() => {
                   exportBackupFile(state, savedSongs);
                   showToast("Backup file downloaded ✓");
@@ -1706,7 +1531,7 @@ export default function App() {
               >
                 Save Backup
               </button>
-              <button type="button" style={PILL_BTN} onClick={() => fileInputRef.current?.click()}>
+              <button type="button" className="et-btn" onClick={() => fileInputRef.current?.click()}>
                 Load Backup
               </button>
             </div>
@@ -1716,15 +1541,15 @@ export default function App() {
         {/* === EDIT JUMP SCREEN === */}
         {screen === "edit" && (
           <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "space-around", textAlign: "center" }}>
-            <div style={{ fontSize: 14, fontWeight: 800, color: "#9BF5EC" }}>Jump to any track</div>
-            <div style={{ width: 200, height: 135 }}>
-              <StudioIcon name={editIdx === 8 ? "club-master" : "home"} />
+            <div style={{ fontSize: 14, fontWeight: 800, color: "var(--text)" }}>Jump to any track</div>
+            <div className="et-pic et-pic-sm">
+              <img className="et-pic-img" src={pictureFor(editIdx === 8 ? "club-master" : "home")} alt="" />
             </div>
             <div>
-              <div style={{ fontSize: Math.round(22 * scale), fontWeight: 900, color: "#FFFFFF" }}>
+              <div style={{ fontSize: Math.round(22 * scale), fontWeight: 900, color: "var(--text)" }}>
                 {editIdx === 8 ? "Output Screen" : `Track ${editIdx + 1} · ${TRACK_LABELS[(editIdx + 1) as TrackNum].name}`}
               </div>
-              <div style={{ fontSize: 13, color: "#94A3B8", marginTop: 4 }}>
+              <div style={{ fontSize: 13, color: "var(--muted)", marginTop: 4 }}>
                 {editIdx + 1} of 9 · Press OK to jump
               </div>
             </div>
@@ -1737,7 +1562,7 @@ export default function App() {
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
               <button
                 type="button"
-                style={{ ...PILL_BTN, padding: "4px 9px", fontSize: 12 }}
+                className="et-btn" style={{ padding: "4px 9px", fontSize: 12 }}
                 onClick={() => {
                   if (tweakCustomEditing) setTweakCustomEditing(false);
                   else if (tweakStage === "choice") setTweakStage("section");
@@ -1746,7 +1571,7 @@ export default function App() {
               >
                 ← Back
               </button>
-              <span style={{ fontSize: 13, fontWeight: 800, color: "#9BF5EC" }}>
+              <span style={{ fontSize: 13, fontWeight: 800, color: "var(--text)" }}>
                 {tweakStage === "section" ? "Pick Section to Tweak" : `Tweak: ${output.sections[tweakSecIdx]?.name}`}
               </span>
               <span style={{ width: 50 }} />
@@ -1763,9 +1588,9 @@ export default function App() {
                   style={{
                     width: "100%",
                     boxSizing: "border-box",
-                    background: "#0B0D10",
-                    color: "#F8FAFC",
-                    border: "1px solid #38BDF8",
+                    background: "#FFFDF6",
+                    color: "#1B1714",
+                    border: "2.5px solid #1B1714",
                     borderRadius: 10,
                     padding: 10,
                     fontSize: 15,
@@ -1775,7 +1600,7 @@ export default function App() {
                 {micSupported && (
                   <button
                     type="button"
-                    style={PILL_BTN}
+                    className="et-btn"
                     onClick={() => startDictation((t) => setTweakCustomDraft((prev) => (prev ? prev + " " + t : t)))}
                   >
                     {listening ? "🎙 Listening…" : "🎙 Speak Tweak"}
@@ -1784,28 +1609,28 @@ export default function App() {
               </div>
             ) : tweakStage === "section" ? (
               <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "space-around" }}>
-                <div style={{ width: 185, height: 125 }}>
-                  <StudioIcon name="tweak" />
+                <div className="et-pic et-pic-sm">
+                  <img className="et-pic-img" src={pictureFor("tweak")} alt="" />
                 </div>
                 <div>
-                  <div style={{ fontSize: Math.round(21 * scale), fontWeight: 900, color: "#FFFFFF" }}>
+                  <div style={{ fontSize: Math.round(21 * scale), fontWeight: 900, color: "var(--text)" }}>
                     {output.sections[tweakSecIdx]?.name}
                   </div>
-                  <div style={{ fontSize: 13, color: "#94A3B8", marginTop: 4 }}>
+                  <div style={{ fontSize: 13, color: "var(--muted)", marginTop: 4 }}>
                     {tweakSecIdx + 1} of {output.sections.length} · Press OK to tweak
                   </div>
                 </div>
               </div>
             ) : (
               <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "space-around" }}>
-                <div style={{ width: 185, height: 125 }}>
-                  <StudioIcon name={TWEAK_CHOICES[tweakChoiceIdx]?.icon || "tweak"} />
+                <div className="et-pic et-pic-sm">
+                  <img className="et-pic-img" src={pictureFor(TWEAK_CHOICES[tweakChoiceIdx]?.icon || "tweak")} alt="" />
                 </div>
                 <div>
-                  <div style={{ fontSize: Math.round(21 * scale), fontWeight: 900, color: "#FFFFFF" }}>
+                  <div style={{ fontSize: Math.round(21 * scale), fontWeight: 900, color: "var(--text)" }}>
                     {TWEAK_CHOICES[tweakChoiceIdx]?.label}
                   </div>
-                  <div style={{ fontSize: 13.5, color: "#A9BAC6", marginTop: 4 }}>
+                  <div style={{ fontSize: 13.5, color: "var(--muted)", marginTop: 4 }}>
                     {TWEAK_CHOICES[tweakChoiceIdx]?.desc}
                   </div>
                 </div>
@@ -2002,25 +1827,7 @@ export default function App() {
 
       {/* TOAST BANNER */}
       {toast && (
-        <div
-          style={{
-            position: "absolute",
-            left: "50%",
-            bottom: 98,
-            transform: "translateX(-50%)",
-            background: "#0B2922",
-            border: "1px solid #10B981",
-            color: "#D1FAE5",
-            padding: "7px 14px",
-            borderRadius: 20,
-            fontSize: 13,
-            fontWeight: 800,
-            whiteSpace: "nowrap",
-            boxShadow: "0 6px 20px rgba(0,0,0,0.7)",
-            zIndex: 50,
-            pointerEvents: "none",
-          }}
-        >
+        <div className="et-toast" role="status">
           {toast}
         </div>
       )}
