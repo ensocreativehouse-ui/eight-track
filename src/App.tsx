@@ -1,1517 +1,2029 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  DONE_MOVE_ON,
+  GENRE_CHOICES,
   getActiveSteps,
   getChoicesForStep,
-  STEPS,
   TRACK_LABELS,
+  TRICK_PLACEMENTS,
   TWEAK_CHOICES,
   WILDCARDS,
 } from "./data";
 import { StudioIcon } from "./icons";
-import { ArrowButton, cardStyle, ControlRow, HeaderPlate, METAL_BG, panelStyle, Screws, VuMeter } from "./skin";
 import { buildOutput } from "./promptEngine";
-import { AppState, StepId, TextSize, TrackNum, TweakId, WildcardPick } from "./types";
+import {
+  cardStyle,
+  ControlRow,
+  HeaderPlate,
+  METAL_BG,
+  panelStyle,
+  Screws,
+  VuMeter,
+} from "./skin";
+import {
+  exportBackupFile,
+  loadAppState,
+  loadLibrary,
+  parseBackupJson,
+  saveAppState,
+  saveLibrary,
+} from "./storage";
+import { completeSunoOAuthCallback, createSongInSuno, startSunoSignIn } from "./sunoClient";
+import { extractSupabaseHashToken, sendMagicLink, syncLibraryWithSupabase } from "./sync";
+import {
+  AppState,
+  Choice,
+  ItemisedTrick,
+  SavedSong,
+  SectionTweak,
+  SunoClip,
+  SupabaseSyncConfig,
+  TextSize,
+  TrackNum,
+  WildcardPick,
+} from "./types";
 
-const STORAGE_KEY = "eight-track-state-v1";
-const APP_VERSION = "v2";
+const APP_VERSION = "v3";
 
-const TRACK_FULL_NAMES: Record<TrackNum, string> = {
-  1: "Genre & Vibe",
-  2: "Samples",
-  3: "Drums, Bass & Percussion",
-  4: "Melody & Hooks",
-  5: "Instruments & Performance",
-  6: "Vocals",
-  7: "Structure, Energy & Tricks",
-  8: "Mix, Master & Output",
-};
+type Screen = "home" | "wizard" | "output" | "layers" | "songs" | "edit" | "tweak";
+type OutputTab = "style" | "lyrics" | "exclude" | "title" | "tricks" | "suno";
 
-const DEFAULT_STATE: AppState = {
+const TEXT_SCALES: Record<TextSize, number> = { sm: 0.92, md: 1, lg: 1.12 };
+const NEXT_SIZE: Record<TextSize, TextSize> = { sm: "md", md: "lg", lg: "sm" };
+const SIZE_LABEL: Record<TextSize, string> = { sm: "S", md: "M", lg: "L" };
+
+const FRESH_STATE: AppState = {
   picks: {},
   customs: {},
   wildcards: {},
+  selectedTricks: [],
+  userLyrics: "",
   tweaks: [],
-  monoMode: false,
+  miniMode: false,
   textSize: "md",
-  sunoConfig: { endpoint: "", token: "" },
+  sunoAuth: { accessToken: "", refreshToken: "", expiresAt: 0, proxyUrl: "" },
+  syncConfig: { enabled: false, url: "", anonKey: "", email: "", accessToken: "" },
 };
 
-function loadState(): AppState {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return DEFAULT_STATE;
-    const parsed = JSON.parse(raw);
-    return {
-      ...DEFAULT_STATE,
-      ...parsed,
-      picks: { ...DEFAULT_STATE.picks, ...(parsed.picks || {}) },
-      customs: { ...DEFAULT_STATE.customs, ...(parsed.customs || {}) },
-      wildcards: { ...(parsed.wildcards || {}) },
-      tweaks: Array.isArray(parsed.tweaks) ? parsed.tweaks : [],
-      sunoConfig: { endpoint: "", token: "", ...(parsed.sunoConfig || {}) },
-    };
-  } catch {
-    return DEFAULT_STATE;
-  }
+const TOP_BTN: React.CSSProperties = {
+  background: "linear-gradient(180deg, #32353B 0%, #22252A 100%)",
+  color: "#E7ECEF",
+  border: "1px solid #3C4048",
+  borderRadius: 7,
+  padding: "5px 8px",
+  fontSize: 12,
+  fontWeight: 800,
+  cursor: "pointer",
+  letterSpacing: "0.02em",
+  whiteSpace: "nowrap",
+  boxShadow: "inset 0 1px 0 rgba(255,255,255,0.08), 0 1px 2px rgba(0,0,0,0.6)",
+};
+
+const PILL_BTN: React.CSSProperties = {
+  background: "linear-gradient(180deg, #282B31 0%, #1B1E23 100%)",
+  color: "#DCE3E8",
+  border: "1px solid #3B4048",
+  borderRadius: 8,
+  padding: "6px 10px",
+  fontSize: 12.5,
+  fontWeight: 800,
+  cursor: "pointer",
+  whiteSpace: "nowrap",
+};
+
+function canSpeak(): boolean {
+  return typeof window !== "undefined" && "speechSynthesis" in window;
 }
 
-type Screen =
-  | "home"
-  | "step"
-  | "edit"
-  | "init"
-  | "output"
-  | "tweakSection"
-  | "tweakChoice"
-  | "sunoSettings";
-
-type OutputTab = "style" | "lyrics" | "exclude" | "layers";
-
-const FONT_SCALE: Record<TextSize, { title: number; cardTitle: number; desc: number; q: number }> = {
-  sm: { title: 16, cardTitle: 20, desc: 14, q: 19 },
-  md: { title: 18, cardTitle: 23, desc: 15.5, q: 21 },
-  lg: { title: 20, cardTitle: 26, desc: 17, q: 23 },
-};
-
-const NEXT_SIZE: Record<TextSize, TextSize> = { sm: "md", md: "lg", lg: "sm" };
-const SIZE_LABEL: Record<TextSize, string> = { sm: "A-", md: "A", lg: "A+" };
+function getSpeechRecognitionCtor(): (new () => any) | null {
+  if (typeof window === "undefined") return null;
+  return (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition || null;
+}
 
 export default function App() {
-  const [state, setState] = useState<AppState>(loadState);
-  const [screen, setScreen] = useState<Screen>("home");
+  const [state, setState] = useState<AppState>(() => loadAppState());
+  const [savedSongs, setSavedSongs] = useState<SavedSong[]>(() => loadLibrary());
+
+  const [screen, setScreen] = useState<Screen>(() =>
+    Object.keys(loadAppState().picks || {}).length > 0 ? "wizard" : "home"
+  );
   const [stepIdx, setStepIdx] = useState<number>(0);
   const [choiceIdx, setChoiceIdx] = useState<number>(0);
-  const [slideDir, setSlideDir] = useState<"r" | "l">("r");
-  const [animKey, setAnimKey] = useState<number>(0);
 
-  // Custom input inside "Something else"
-  const [editingCustom, setEditingCustom] = useState<boolean>(false);
+  // Multi-pick trick placement cursor
+  const [placeIdx, setPlaceIdx] = useState<number>(0);
+
+  // Inline custom input / lyrics input
+  const [customEditing, setCustomEditing] = useState<boolean>(false);
   const [customDraft, setCustomDraft] = useState<string>("");
+  const [lyricsEditing, setLyricsEditing] = useState<boolean>(false);
+  const [lyricsDraft, setLyricsDraft] = useState<string>(state.userLyrics || "");
 
-  // Wildcard preview state on current step
+  // Wildcard preview
   const [wildPreview, setWildPreview] = useState<WildcardPick | null>(null);
-  const [wildRollCount, setWildRollCount] = useState<number>(0);
+  const [wildRoll, setWildRoll] = useState<number>(0);
 
-  // Edit jump screen index (0..8: Tracks 1..8 + Output)
+  // Top bar modals / states
+  const [initConfirm, setInitConfirm] = useState<boolean>(false);
   const [editIdx, setEditIdx] = useState<number>(0);
 
   // Output screen state
   const [outTab, setOutTab] = useState<OutputTab>("style");
-  const [toast, setToast] = useState<string>("");
-  const [sendingSuno, setSendingSuno] = useState<boolean>(false);
+  const [copyStep, setCopyStep] = useState<number>(0);
+  const [copiedKey, setCopiedKey] = useState<string>("");
+  const [sunoClips, setSunoClips] = useState<SunoClip[]>([]);
+  const [sunoCredits, setSunoCredits] = useState<number | null>(state.sunoAuth.creditsLeft ?? null);
+  const [sunoBusy, setSunoBusy] = useState<boolean>(false);
+  const [proxyDraft, setProxyDraft] = useState<string>(state.sunoAuth.proxyUrl || "");
 
-  // Feedback tweak loop state
+  // Layer workflow screen
+  const [layerIdx, setLayerIdx] = useState<number>(0);
+  const [copiedLayers, setCopiedLayers] = useState<Record<string, boolean>>({});
+
+  // Saved songs browser
+  const [songIdx, setSongIdx] = useState<number>(0);
+  const [favOnly, setFavOnly] = useState<boolean>(false);
+  const [delConfirmId, setDelConfirmId] = useState<string | null>(null);
+  const [showSyncModal, setShowSyncModal] = useState<boolean>(false);
+  const [syncUrlDraft, setSyncUrlDraft] = useState<string>(state.syncConfig.url);
+  const [syncKeyDraft, setSyncKeyDraft] = useState<string>(state.syncConfig.anonKey);
+  const [syncEmailDraft, setSyncEmailDraft] = useState<string>(state.syncConfig.email);
+  const [syncBusy, setSyncBusy] = useState<boolean>(false);
+
+  // Tweak section loop
+  const [tweakStage, setTweakStage] = useState<"section" | "choice">("section");
   const [tweakSecIdx, setTweakSecIdx] = useState<number>(0);
   const [tweakChoiceIdx, setTweakChoiceIdx] = useState<number>(0);
   const [tweakCustomEditing, setTweakCustomEditing] = useState<boolean>(false);
-  const [tweakCustomText, setTweakCustomText] = useState<string>("");
+  const [tweakCustomDraft, setTweakCustomDraft] = useState<string>("");
 
-  // Suno optional endpoint draft
-  const [endpointDraft, setEndpointDraft] = useState<string>(state.sunoConfig.endpoint);
-  const [tokenDraft, setTokenDraft] = useState<string>(state.sunoConfig.token);
+  // Speech & mic state
+  const [speaking, setSpeaking] = useState<boolean>(false);
+  const [listening, setListening] = useState<boolean>(false);
+  const [toast, setToast] = useState<string>("");
 
   const toastTimer = useRef<number | null>(null);
-  const inputRef = useRef<HTMLInputElement | null>(null);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch {
-      /* storage blocked */
-    }
-  }, [state]);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const recognitionRef = useRef<any>(null);
 
   const showToast = (msg: string) => {
     setToast(msg);
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToast(""), 2400);
+    toastTimer.current = window.setTimeout(() => setToast(""), 2600);
   };
 
-  const activeSteps = useMemo(() => getActiveSteps(state.picks.vocalType), [state.picks.vocalType]);
-  const safeStepIdx = Math.min(stepIdx, activeSteps.length - 1);
+  useEffect(() => {
+    saveAppState(state);
+  }, [state]);
+
+  useEffect(() => {
+    saveLibrary(savedSongs);
+  }, [savedSongs]);
+
+  // Complete Suno OAuth or Supabase magic-link redirect callback if returning
+  useEffect(() => {
+    const hashTok = extractSupabaseHashToken();
+    if (hashTok) {
+      setState((s) => ({ ...s, syncConfig: { ...s.syncConfig, enabled: true, accessToken: hashTok } }));
+      showToast("Supabase sync signed in ✓");
+    }
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("code") && params.get("state") && state.sunoAuth.proxyUrl) {
+      completeSunoOAuthCallback(state.sunoAuth.proxyUrl)
+        .then((nextAuth) => {
+          if (nextAuth) {
+            setState((s) => ({ ...s, sunoAuth: { ...s.sunoAuth, ...nextAuth } }));
+            setScreen("output");
+            setOutTab("suno");
+            showToast("Signed in with Suno ✓");
+          }
+        })
+        .catch((err) => {
+          showToast(err instanceof Error ? err.message : "Suno sign-in failed");
+        });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const scale = TEXT_SCALES[state.textSize] || 1;
+  const activeSteps = useMemo(
+    () => getActiveSteps(state.picks.vocalType, state.selectedTricks.length),
+    [state.picks.vocalType, state.selectedTricks.length]
+  );
+  const safeStepIdx = Math.max(0, Math.min(stepIdx, activeSteps.length - 1));
   const currentStep = activeSteps[safeStepIdx];
 
-  const currentChoices = useMemo(() => {
+  const currentChoices: Choice[] = useMemo(() => {
     if (!currentStep) return [];
     return getChoicesForStep(currentStep.id, state.picks.genre);
   }, [currentStep, state.picks.genre]);
 
+  const safeChoiceIdx = currentChoices.length
+    ? ((choiceIdx % currentChoices.length) + currentChoices.length) % currentChoices.length
+    : 0;
+  const currentChoice = currentChoices[safeChoiceIdx];
+
   const output = useMemo(() => buildOutput(state), [state]);
 
-  const completedTracks = useMemo(() => {
-    const done = new Set<TrackNum>();
-    for (let t = 1 as TrackNum; t <= 8; t = (t + 1) as TrackNum) {
-      const stepsForTrack = activeSteps.filter((s) => s.track === t);
-      if (
-        stepsForTrack.length > 0 &&
-        stepsForTrack.every((s) => Boolean(state.picks[s.id] || state.wildcards[s.id]))
-      ) {
-        done.add(t);
-      }
+  // Copy Next order matches Suno's exact fields: Lyrics -> Style -> Exclude (skipped in Mini Mode) -> Title
+  const copyOrder = useMemo(() => {
+    const items: { key: OutputTab; label: string; text: string }[] = [
+      { key: "lyrics", label: "Lyrics", text: output.lyrics },
+      { key: "style", label: "Style", text: output.style },
+    ];
+    if (!state.miniMode && output.exclude) {
+      items.push({ key: "exclude", label: "Exclude", text: output.exclude });
     }
-    return done;
-  }, [activeSteps, state.picks, state.wildcards]);
+    items.push({ key: "title", label: "Title", text: output.title });
+    return items;
+  }, [output, state.miniMode]);
 
-  const activeTrack: TrackNum | null =
-    screen === "step" && currentStep ? currentStep.track : screen === "output" ? 8 : null;
+  const visibleSongs = useMemo(
+    () => (favOnly ? savedSongs.filter((s) => s.favourite) : savedSongs),
+    [savedSongs, favOnly]
+  );
+  const safeSongIdx = visibleSongs.length
+    ? ((songIdx % visibleSongs.length) + visibleSongs.length) % visibleSongs.length
+    : 0;
+  const currentSavedSong = visibleSongs[safeSongIdx];
 
-  const fs = FONT_SCALE[state.textSize];
+  // Track LED meter status
+  const trackStatus = useMemo(() => {
+    const res: Record<TrackNum, "done" | "current" | "ahead"> = {
+      1: "ahead",
+      2: "ahead",
+      3: "ahead",
+      4: "ahead",
+      5: "ahead",
+      6: "ahead",
+      7: "ahead",
+      8: "ahead",
+    };
+    const activeTrack: TrackNum =
+      screen === "output" || screen === "layers" || screen === "tweak"
+        ? 8
+        : currentStep?.track || 1;
+    ([1, 2, 3, 4, 5, 6, 7, 8] as TrackNum[]).forEach((t) => {
+      const stepsForTrack = activeSteps.filter((s) => s.track === t);
+      const anyPicked = stepsForTrack.some(
+        (s) =>
+          Boolean(state.picks[s.id]) ||
+          (s.id === "tricks" && state.selectedTricks.length > 0) ||
+          (s.id === "lyricsInput" && Boolean(state.userLyrics.trim()))
+      );
+      if (t === activeTrack && screen === "wizard") res[t] = "current";
+      else if (anyPicked || (screen === "output" && t <= 8)) res[t] = "done";
+      else res[t] = "ahead";
+    });
+    return res;
+  }, [activeSteps, currentStep, screen, state.picks, state.selectedTricks.length, state.userLyrics]);
 
-  // Sync choiceIdx when entering a step
-  const openStep = (idx: number, picksOverride?: AppState["picks"]) => {
-    const steps = getActiveSteps((picksOverride || state.picks).vocalType);
-    const clamped = Math.max(0, Math.min(idx, steps.length - 1));
-    const st = steps[clamped];
-    const choices = getChoicesForStep(st.id, (picksOverride || state.picks).genre);
-    const existingPick = (picksOverride || state.picks)[st.id];
-    const foundIdx = existingPick ? choices.findIndex((c) => c.id === existingPick) : 0;
-    setStepIdx(clamped);
-    setChoiceIdx(foundIdx >= 0 ? foundIdx : 0);
-    setWildPreview(state.wildcards[st.id] || null);
-    setEditingCustom(false);
-    setCustomDraft(state.customs[st.id] || "");
-    setScreen("step");
-    setAnimKey((k) => k + 1);
+  const activeTrackNum: TrackNum =
+    screen === "output" || screen === "layers" || screen === "tweak"
+      ? 8
+      : currentStep?.track || 1;
+
+  // Talking button (Read Aloud) & Mic Dictation
+  const stopSpeaking = () => {
+    if (canSpeak()) window.speechSynthesis.cancel();
+    setSpeaking(false);
   };
 
-  const openTrack = (track: TrackNum) => {
-    const idx = activeSteps.findIndex((s) => s.track === track);
-    if (idx >= 0) openStep(idx);
+  const getCurrentCardSpeech = (): string => {
+    if (screen === "home") {
+      return "Eight Track studio prompt builder. Press OK to start building your track one step at a time.";
+    }
+    if (screen === "wizard" && currentStep) {
+      if (wildPreview) {
+        return `Wild idea for ${currentStep.question}. ${wildPreview.label}. ${wildPreview.desc}`;
+      }
+      if (currentStep.id === "trickPlacement") {
+        const trick = state.selectedTricks[placeIdx];
+        const target = TRICK_PLACEMENTS[safeChoiceIdx];
+        return `Where should ${trick?.label || "this trick"} go? ${target?.label || ""}. ${target?.desc || ""}`;
+      }
+      return `Track ${currentStep.track}, ${currentStep.trackName}. ${currentStep.question}. ${currentChoice?.label || ""}. ${currentChoice?.desc || ""}`;
+    }
+    if (screen === "output") {
+      return `Your track ${output.title} is ready. Tap Open in Suno, or tap Copy next to step through Lyrics, Style, Exclude and Title.`;
+    }
+    if (screen === "layers") {
+      const card = output.layerCards[layerIdx];
+      return card ? `${card.title}. ${card.subtitle}` : "Layer workflow.";
+    }
+    if (screen === "songs") {
+      if (!currentSavedSong) return "No saved songs on this device yet.";
+      return `Saved song: ${currentSavedSong.title}. Press OK to load it.`;
+    }
+    if (screen === "edit") {
+      if (editIdx === 8) return "Jump to Output screen.";
+      const tn = (editIdx + 1) as TrackNum;
+      return `Jump to Track ${tn}, ${TRACK_LABELS[tn].name}.`;
+    }
+    if (screen === "tweak") {
+      if (tweakStage === "section") {
+        const sec = output.sections[tweakSecIdx];
+        return `Pick a section to tweak: ${sec?.name || ""}.`;
+      }
+      const tw = TWEAK_CHOICES[tweakChoiceIdx];
+      return `Tweak choice: ${tw?.label || ""}. ${tw?.desc || ""}`;
+    }
+    return "Eight Track.";
+  };
+
+  const toggleSpeak = () => {
+    if (!canSpeak()) {
+      showToast("Voice read-aloud not supported here");
+      return;
+    }
+    if (speaking) {
+      stopSpeaking();
+      return;
+    }
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(getCurrentCardSpeech());
+    u.rate = 0.96;
+    u.onend = () => setSpeaking(false);
+    u.onerror = () => setSpeaking(false);
+    setSpeaking(true);
+    window.speechSynthesis.speak(u);
+  };
+
+  const startDictation = (onText: (spoken: string) => void) => {
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) {
+      showToast("Mic dictation not supported in this browser");
+      return;
+    }
+    if (listening && recognitionRef.current) {
+      recognitionRef.current.stop();
+      setListening(false);
+      return;
+    }
+    const rec = new Ctor();
+    rec.lang = "en-AU";
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+    rec.onstart = () => setListening(true);
+    rec.onend = () => setListening(false);
+    rec.onerror = () => {
+      setListening(false);
+      showToast("Could not hear mic — try again");
+    };
+    rec.onresult = (ev: any) => {
+      const text = ev?.results?.[0]?.[0]?.transcript || "";
+      if (text.trim()) {
+        onText(text.trim());
+        showToast("Heard: " + text.trim().slice(0, 32));
+      }
+    };
+    recognitionRef.current = rec;
+    rec.start();
+  };
+
+  const copyText = async (text: string, label: string, key?: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+    }
+    if (key) setCopiedKey(key);
+    showToast(`✓ Copied ${label}`);
+  };
+
+  // Wizard navigation
+  const goToStep = (nextIdx: number, nextVocal?: string, nextTrickCount?: number) => {
+    stopSpeaking();
+    setCustomEditing(false);
+    setLyricsEditing(false);
+    setWildPreview(null);
+    const stepsNow = getActiveSteps(
+      nextVocal !== undefined ? nextVocal : state.picks.vocalType,
+      nextTrickCount !== undefined ? nextTrickCount : state.selectedTricks.length
+    );
+    if (nextIdx >= stepsNow.length) {
+      setScreen("output");
+      setCopyStep(0);
+      return;
+    }
+    const bounded = Math.max(0, nextIdx);
+    const targetStep = stepsNow[bounded];
+    setStepIdx(bounded);
+    if (targetStep.id === "trickPlacement") {
+      setPlaceIdx(0);
+      setChoiceIdx(0);
+      return;
+    }
+    const choices = getChoicesForStep(targetStep.id, state.picks.genre);
+    const existingId = state.picks[targetStep.id];
+    const found = existingId ? choices.findIndex((c) => c.id === existingId) : 0;
+    setChoiceIdx(found >= 0 ? found : 0);
+  };
+
+  const stepBack = () => {
+    if (customEditing) { setCustomEditing(false); return; }
+    if (lyricsEditing) { setLyricsEditing(false); return; }
+    if (wildPreview) { setWildPreview(null); return; }
+    if (currentStep?.id === "trickPlacement" && placeIdx > 0) {
+      setPlaceIdx((p) => p - 1);
+      setChoiceIdx(0);
+      return;
+    }
+    if (safeStepIdx === 0) { setScreen("home"); return; }
+    goToStep(safeStepIdx - 1);
+  };
+
+  const handleWizardOk = () => {
+    if (!currentStep) return;
+    stopSpeaking();
+
+    if (wildPreview) {
+      if (currentStep.multiPick) {
+        const newTrick: ItemisedTrick = {
+          id: "wild-" + Date.now(),
+          label: wildPreview.label,
+          prompt: wildPreview.prompt,
+          placement: "Before Drop 1",
+        };
+        setState((s) => ({ ...s, selectedTricks: [...s.selectedTricks, newTrick] }));
+        setWildPreview(null);
+        showToast(`Added: ${wildPreview.label}`);
+        return;
+      }
+      setState((s) => ({
+        ...s,
+        picks: { ...s.picks, [currentStep.id]: "wildcard" },
+        wildcards: { ...s.wildcards, [currentStep.id]: wildPreview },
+      }));
+      setWildPreview(null);
+      goToStep(safeStepIdx + 1);
+      return;
+    }
+
+    if (customEditing) {
+      const val = customDraft.trim();
+      if (!val) { showToast("Type or speak an idea first"); return; }
+      if (currentStep.multiPick) {
+        const newTrick: ItemisedTrick = {
+          id: "custom-" + Date.now(),
+          label: val.slice(0, 28),
+          prompt: val,
+          placement: "Before Drop 1",
+        };
+        setState((s) => ({ ...s, selectedTricks: [...s.selectedTricks, newTrick] }));
+        setCustomDraft("");
+        setCustomEditing(false);
+        showToast(`Added: ${newTrick.label}`);
+        return;
+      }
+      setState((s) => ({
+        ...s,
+        picks: { ...s.picks, [currentStep.id]: "custom" },
+        customs: { ...s.customs, [currentStep.id]: val },
+      }));
+      setCustomDraft("");
+      setCustomEditing(false);
+      goToStep(safeStepIdx + 1);
+      return;
+    }
+
+    if (lyricsEditing) {
+      setState((s) => ({
+        ...s,
+        picks: { ...s.picks, lyricsInput: lyricsDraft.trim() ? "paste-lyrics" : "auto-lyrics" },
+        userLyrics: lyricsDraft,
+      }));
+      setLyricsEditing(false);
+      goToStep(safeStepIdx + 1);
+      return;
+    }
+
+    if (currentStep.id === "trickPlacement") {
+      const target = TRICK_PLACEMENTS[safeChoiceIdx] || TRICK_PLACEMENTS[0];
+      setState((s) => ({
+        ...s,
+        selectedTricks: s.selectedTricks.map((t, idx) =>
+          idx === placeIdx ? { ...t, placement: target.id } : t
+        ),
+      }));
+      if (placeIdx + 1 < state.selectedTricks.length) {
+        setPlaceIdx((p) => p + 1);
+        setChoiceIdx(0);
+      } else {
+        goToStep(safeStepIdx + 1);
+      }
+      return;
+    }
+
+    if (!currentChoice) return;
+
+    if (currentStep.multiPick) {
+      if (currentChoice.id === DONE_MOVE_ON.id) {
+        const nextCount = state.selectedTricks.length;
+        const stepsNow = getActiveSteps(state.picks.vocalType, nextCount);
+        const curIdxNow = stepsNow.findIndex((s) => s.id === "tricks");
+        goToStep(curIdxNow + 1, state.picks.vocalType, nextCount);
+        return;
+      }
+      if (currentChoice.id === "custom") {
+        setCustomDraft("");
+        setCustomEditing(true);
+        return;
+      }
+      if (state.selectedTricks.some((t) => t.id === currentChoice.id)) {
+        showToast(`Already added: ${currentChoice.label}`);
+        return;
+      }
+      const item: ItemisedTrick = {
+        id: currentChoice.id,
+        label: currentChoice.label,
+        prompt: currentChoice.prompt,
+        placement: "Before Drop 1",
+      };
+      setState((s) => ({ ...s, selectedTricks: [...s.selectedTricks, item] }));
+      showToast(`✓ Added: ${currentChoice.label}`);
+      return;
+    }
+
+    if (currentStep.id === "lyricsInput") {
+      if (currentChoice.id === "paste-lyrics") {
+        setLyricsDraft(state.userLyrics || "");
+        setLyricsEditing(true);
+        return;
+      }
+      setState((s) => ({ ...s, picks: { ...s.picks, lyricsInput: "auto-lyrics" }, userLyrics: "" }));
+      goToStep(safeStepIdx + 1);
+      return;
+    }
+
+    if (currentChoice.id === "custom") {
+      setCustomDraft(state.customs[currentStep.id] || "");
+      setCustomEditing(true);
+      return;
+    }
+
+    // Standard single-pick: save and AUTO-ADVANCE immediately!
+    const nextVocal = currentStep.id === "vocalType" ? currentChoice.id : state.picks.vocalType;
+    setState((s) => ({
+      ...s,
+      picks: { ...s.picks, [currentStep.id]: currentChoice.id },
+    }));
+    const nextSteps = getActiveSteps(nextVocal, state.selectedTricks.length);
+    const curPos = nextSteps.findIndex((s) => s.id === currentStep.id);
+    goToStep((curPos >= 0 ? curPos : safeStepIdx) + 1, nextVocal, state.selectedTricks.length);
   };
 
   const triggerWildcard = () => {
     if (!currentStep) return;
-    const pool = WILDCARDS[currentStep.id] || [];
-    if (pool.length === 0) return;
-    const nextRoll = wildRollCount + 1;
-    setWildRollCount(nextRoll);
-    const pick = pool[nextRoll % pool.length];
+    const pool = WILDCARDS[currentStep.id] || WILDCARDS.genre;
+    const pick = pool[wildRoll % pool.length];
+    setWildRoll((n) => n + 1);
     setWildPreview(pick);
-    setEditingCustom(false);
-    setSlideDir("r");
-    setAnimKey((k) => k + 1);
-    showToast("Wildcard rolled! Hit OK to lock it in.");
   };
 
-  const commitStepAndAdvance = (choiceId: string, customVal?: string, wild?: WildcardPick | null) => {
-    if (!currentStep) return;
-    const nextPicks = { ...state.picks, [currentStep.id]: choiceId };
-    const nextCustoms = { ...state.customs };
-    const nextWilds = { ...state.wildcards };
-
-    if (wild) {
-      nextWilds[currentStep.id] = wild;
-    } else {
-      delete nextWilds[currentStep.id];
-    }
-
-    if (choiceId === "custom" && customVal !== undefined) {
-      nextCustoms[currentStep.id] = customVal;
-    }
-
-    const updatedSteps = getActiveSteps(nextPicks.vocalType);
-    const currentPosInUpdated = updatedSteps.findIndex((s) => s.id === currentStep.id);
-    const nextIdx = currentPosInUpdated + 1;
-
-    setState((prev) => ({
-      ...prev,
-      picks: nextPicks,
-      customs: nextCustoms,
-      wildcards: nextWilds,
-    }));
-
-    setWildPreview(null);
-    setEditingCustom(false);
-
-    if (nextIdx >= updatedSteps.length) {
-      setOutTab("style");
-      setScreen("output");
-    } else {
-      setSlideDir("r");
-      openStep(nextIdx, nextPicks);
-    }
+  const removeTrick = (id: string) => {
+    setState((s) => ({ ...s, selectedTricks: s.selectedTricks.filter((t) => t.id !== id) }));
   };
 
-  const handleStepOk = () => {
-    if (!currentStep) return;
-    if (wildPreview) {
-      commitStepAndAdvance("wildcard", undefined, wildPreview);
-      return;
-    }
-    const ch = currentChoices[choiceIdx];
-    if (!ch) return;
-    if (ch.id === "custom") {
-      if (!editingCustom) {
-        setEditingCustom(true);
-        setCustomDraft(state.customs[currentStep.id] || "");
-        window.setTimeout(() => inputRef.current?.focus(), 40);
-        return;
-      }
-      const trimmed = customDraft.trim();
-      if (!trimmed) {
-        showToast("Type a short idea first.");
-        return;
-      }
-      commitStepAndAdvance("custom", trimmed, null);
-      return;
-    }
-    commitStepAndAdvance(ch.id, undefined, null);
-  };
+  const saveCurrentSong = async (toggleFav = false) => {
+    const genreLabel = GENRE_CHOICES.find((g) => g.id === state.picks.genre)?.label || "Custom";
+    const existingIdx = savedSongs.findIndex((s) => s.title === output.title);
+    const now = new Date().toISOString();
+    let updatedList: SavedSong[];
+    let isFav: boolean;
 
-  const browseChoices = (dir: -1 | 1) => {
-    if (wildPreview) {
-      setWildPreview(null);
-      setSlideDir(dir > 0 ? "r" : "l");
-      setAnimKey((k) => k + 1);
-      return;
-    }
-    setEditingCustom(false);
-    setSlideDir(dir > 0 ? "r" : "l");
-    setChoiceIdx((i) => (i + dir + currentChoices.length) % currentChoices.length);
-    setAnimKey((k) => k + 1);
-  };
-
-  const availableOutTabs: OutputTab[] = state.monoMode
-    ? ["style", "lyrics", "layers"]
-    : ["style", "lyrics", "exclude", "layers"];
-
-  useEffect(() => {
-    if (state.monoMode && outTab === "exclude") setOutTab("style");
-  }, [state.monoMode, outTab]);
-
-  const copyText = async (text: string, label: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      showToast(label + " copied!");
-    } catch {
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      ta.style.position = "fixed";
-      ta.style.opacity = "0";
-      document.body.appendChild(ta);
-      ta.select();
-      try {
-        document.execCommand("copy");
-        showToast(label + " copied!");
-      } catch {
-        showToast("Copy blocked — select text manually.");
-      }
-      document.body.removeChild(ta);
-    }
-  };
-
-  const handleSendToSuno = async () => {
-    const url = state.sunoConfig.endpoint.trim();
-    if (!url) return;
-    setSendingSuno(true);
-    try {
-      const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (state.sunoConfig.token.trim()) {
-        headers["Authorization"] = "Bearer " + state.sunoConfig.token.trim();
-      }
-      const res = await fetch(url, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          source: "eight-track",
-          sunoRules: "6.1",
-          title: output.title,
-          style: output.style,
-          lyrics: output.lyrics,
-          exclude: state.monoMode ? "" : output.exclude,
-          monoMode: state.monoMode,
-        }),
-      });
-      if (res.ok) showToast("Sent to Suno endpoint!");
-      else showToast("Suno hook returned " + res.status);
-    } catch {
-      showToast("Could not reach Suno endpoint.");
-    } finally {
-      setSendingSuno(false);
-    }
-  };
-
-  // Keyboard navigation
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (document.activeElement?.tagName === "INPUT") {
-        if (e.key === "Enter") {
-          if (screen === "step") handleStepOk();
-          if (screen === "tweakChoice" && tweakCustomEditing) applyTweak();
-        }
-        return;
-      }
-      if (screen === "step") {
-        if (e.key === "ArrowLeft") browseChoices(-1);
-        if (e.key === "ArrowRight") browseChoices(1);
-        if (e.key === "Enter") handleStepOk();
-      } else if (screen === "home" && e.key === "Enter") {
-        openStep(0);
-      }
+    const snapshot: SavedSong["snapshot"] = {
+      picks: { ...state.picks },
+      customs: { ...state.customs },
+      wildcards: { ...state.wildcards },
+      selectedTricks: [...state.selectedTricks],
+      userLyrics: state.userLyrics,
+      tweaks: [...state.tweaks],
+      miniMode: state.miniMode,
+      customTitle: state.customTitle,
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  });
 
-  const applyTweak = () => {
-    const sec = output.sections[tweakSecIdx];
-    const tw = TWEAK_CHOICES[tweakChoiceIdx];
-    if (!sec || !tw) return;
-    if (tw.id === "custom" && !tweakCustomEditing) {
-      setTweakCustomEditing(true);
-      setTweakCustomText("");
-      window.setTimeout(() => inputRef.current?.focus(), 40);
-      return;
+    if (existingIdx >= 0) {
+      const prev = savedSongs[existingIdx];
+      isFav = toggleFav ? !prev.favourite : prev.favourite;
+      const nextItem: SavedSong = {
+        ...prev,
+        genreLabel,
+        bpm: output.bpm,
+        musicalKey: output.musicalKey,
+        updatedAt: now,
+        favourite: isFav,
+        snapshot,
+      };
+      updatedList = [...savedSongs];
+      updatedList[existingIdx] = nextItem;
+    } else {
+      isFav = toggleFav;
+      const nextItem: SavedSong = {
+        id: crypto.randomUUID(),
+        title: output.title,
+        genreLabel,
+        bpm: output.bpm,
+        musicalKey: output.musicalKey,
+        updatedAt: now,
+        favourite: isFav,
+        snapshot,
+      };
+      updatedList = [nextItem, ...savedSongs];
     }
-    if (tw.id === "custom" && !tweakCustomText.trim()) {
-      showToast("Type your tweak first.");
-      return;
+
+    setSavedSongs(updatedList);
+    showToast(isFav ? "Saved ★ Favourite" : "Saved to Songs ✓");
+    if (state.syncConfig.enabled && state.syncConfig.accessToken) {
+      syncLibraryWithSupabase(state.syncConfig, updatedList).catch(() => {});
     }
-    setState((prev) => ({
-      ...prev,
-      tweaks: [
-        ...prev.tweaks,
-        {
-          sectionIndex: tweakSecIdx,
-          sectionName: sec.name,
-          tweakId: tw.id as TweakId,
-          tweakLabel: tw.id === "custom" ? tweakCustomText.trim() : tw.label,
-          customText: tw.id === "custom" ? tweakCustomText.trim() : undefined,
-        },
-      ],
+  };
+
+  const loadSongFromLibrary = (song: SavedSong) => {
+    setState((s) => ({
+      ...s,
+      picks: { ...song.snapshot.picks },
+      customs: { ...song.snapshot.customs },
+      wildcards: { ...song.snapshot.wildcards },
+      selectedTricks: [...song.snapshot.selectedTricks],
+      userLyrics: song.snapshot.userLyrics,
+      tweaks: [...song.snapshot.tweaks],
+      miniMode: song.snapshot.miniMode,
+      customTitle: song.snapshot.customTitle,
+      currentSongId: song.id,
     }));
-    setTweakCustomEditing(false);
-    setOutTab("lyrics");
     setScreen("output");
-    showToast("Updated " + sec.name + " -> " + (tw.id === "custom" ? tweakCustomText.trim() : tw.label));
+    setOutTab("style");
+    setCopyStep(0);
+    showToast(`Loaded: ${song.title}`);
   };
 
-  // Shared styles
-  const topBtn = (active = false, danger = false): React.CSSProperties => ({
-    flex: 1,
-    height: 38,
-    borderRadius: 9,
-    border: "1px solid " + (active ? "#7DD3FC" : "#4A4E55"),
-    background: danger
-      ? "linear-gradient(180deg, #3A2A2C 0%, #26191B 100%)"
-      : active
-      ? "linear-gradient(180deg, #23404F 0%, #162A36 100%)"
-      : "linear-gradient(180deg, #34373D 0%, #232529 55%, #1B1D20 100%)",
-    boxShadow: "inset 0 1px 0 rgba(255,255,255,0.10), inset 0 -2px 0 rgba(0,0,0,0.45), 0 2px 4px rgba(0,0,0,0.45)",
-    color: danger ? "#FCA5A5" : active ? "#BAE6FD" : "#E5E7EB",
-    fontSize: 15,
-    fontWeight: 700,
-    letterSpacing: "0.02em",
-    cursor: "pointer",
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-  });
-
-  const smallBtn: React.CSSProperties = {
-    height: 60,
-    borderRadius: 14,
-    border: "1px solid #4A4E55",
-    background: "linear-gradient(180deg, #34373D 0%, #232529 55%, #1A1C1F 100%)",
-    boxShadow: "inset 0 1px 0 rgba(255,255,255,0.12), inset 0 -3px 0 rgba(0,0,0,0.5), 0 4px 8px rgba(0,0,0,0.55)",
-    color: "#F1F3F5",
-    fontSize: 16,
-    fontWeight: 800,
-    cursor: "pointer",
+  const handleOpenInSuno = () => {
+    const first = copyOrder[0];
+    if (first) {
+      setOutTab(first.key);
+      setCopyStep(copyOrder.length > 1 ? 1 : 0);
+      setCopiedKey(first.key);
+      void copyText(first.text, first.label, first.key);
+    }
+    window.open("https://suno.com/create", "_blank", "noopener,noreferrer");
+    showToast(`Copied ${first?.label} ✓ Paste in Suno, then tap Copy next`);
   };
 
-  const anyPicksEarly = Object.keys(state.picks).length > 0 || Object.keys(state.wildcards).length > 0;
+  const handleCopyNext = () => {
+    const idx = copyStep % copyOrder.length;
+    const item = copyOrder[idx];
+    if (!item) return;
+    const nextIdx = (idx + 1) % copyOrder.length;
+    const nextLabel = copyOrder[nextIdx]?.label || "Lyrics";
+    setOutTab(item.key);
+    setCopyStep(nextIdx);
+    setCopiedKey(item.key);
+    void copyText(item.text, item.label, item.key);
+    showToast(`✓ Copied ${item.label} → Next: ${nextLabel}`);
+  };
 
-  const stripTrack: TrackNum | null =
-    screen === "step" && currentStep
-      ? currentStep.track
-      : screen === "output" || screen === "tweakSection" || screen === "tweakChoice"
-      ? 8
-      : null;
+  const handleSignInSuno = async () => {
+    const url = proxyDraft.trim().replace(/\/+$/, "");
+    if (!url) {
+      showToast("Add your Vercel Suno proxy URL first");
+      return;
+    }
+    try {
+      setSunoBusy(true);
+      setState((s) => ({ ...s, sunoAuth: { ...s.sunoAuth, proxyUrl: url } }));
+      await startSunoSignIn(url);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not start Suno sign-in");
+      setSunoBusy(false);
+    }
+  };
 
-  const stripCaption = (() => {
-    if (screen === "step" && currentStep) return "Track " + currentStep.track + ": " + TRACK_FULL_NAMES[currentStep.track];
-    if (screen === "output") return "Track 8: Mix, Master & Output";
-    if (screen === "tweakSection" || screen === "tweakChoice") return "Track 8: Mix, Master & Output · Tweak a section";
-    if (screen === "edit") return "Edit: jump to any track";
-    if (screen === "init") return "Init: clear the desk";
-    if (anyPicksEarly) return completedTracks.size + " of 8 tracks done";
-    return "8 tracks, in order";
-  })();
+  const handleMakeInSuno = async () => {
+    try {
+      setSunoBusy(true);
+      const res = await createSongInSuno(state.sunoAuth, output, state.miniMode);
+      setSunoClips(res.clips);
+      if (res.creditsLeft !== undefined) setSunoCredits(res.creditsLeft);
+      showToast(res.clips.length ? "Song ready to play ✓" : "Sent to Suno ✓");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Suno generation failed");
+    } finally {
+      setSunoBusy(false);
+    }
+  };
 
-  const renderEightChannelStrip = () => (
-    <div style={{ flexShrink: 0, padding: "8px 10px 4px" }}>
-      <div
-        aria-label="8-channel track progress"
-        style={{ ...panelStyle, display: "grid", gridTemplateColumns: "repeat(8, 1fr)", padding: "6px 6px 6px" }}
-      >
-        <Screws inset={3} />
-        {([1, 2, 3, 4, 5, 6, 7, 8] as TrackNum[]).map((t) => {
-          const isDone = completedTracks.has(t) && stripTrack !== t;
-          const isActive = stripTrack === t;
-          const lit = isActive || isDone;
-          const led = isActive ? "#FFB82E" : "#5BF07A";
-          const ledOff = "#1A1D20";
-          // fader position: done high, current mid-high, ahead low
-          const pos = isDone ? 22 : isActive ? 38 : completedTracks.has(t) ? 22 : 68;
-          return (
-            <button
-              key={t}
-              type="button"
-              onClick={() => openTrack(t)}
-              aria-label={"Track " + t + ": " + TRACK_FULL_NAMES[t]}
-              style={{
-                background: "transparent",
-                border: "none",
-                borderLeft: t > 1 ? "1px solid rgba(255,255,255,0.06)" : "none",
-                padding: "2px 0 0",
-                display: "flex",
-                flexDirection: "column",
-                alignItems: "center",
-                gap: 4,
-                cursor: "pointer",
-              }}
-            >
-              <span style={{ fontSize: 13, fontWeight: 800, color: isActive ? "#FFD27A" : isDone ? "#A7F3B8" : "#C9CDD3", lineHeight: 1 }}>{t}</span>
-              <span
-                style={{
-                  display: "flex",
-                  flexDirection: "column-reverse",
-                  gap: 2,
-                  padding: 3,
-                  borderRadius: 3,
-                  background: "#0B0C0E",
-                  border: "1px solid #2C2F34",
-                  boxShadow: isActive ? "0 0 8px rgba(255,184,46,0.45)" : isDone ? "0 0 8px rgba(91,240,122,0.35)" : "none",
-                }}
-              >
-                {[0, 1, 2, 3, 4].map((i) => {
-                  const on = lit && (isDone || i < 4);
-                  return (
-                    <span
-                      key={i}
-                      style={{
-                        width: 12,
-                        height: 4,
-                        borderRadius: 1,
-                        background: on ? led : ledOff,
-                        boxShadow: on ? "0 0 4px " + led : "inset 0 0 0 1px #23262A",
-                      }}
-                    />
-                  );
-                })}
-              </span>
-              <span style={{ position: "relative", width: "100%", height: 40 }}>
-                {[-1, 1].map((side) =>
-                  [0, 1, 2, 3, 4].map((k) => (
-                    <span
-                      key={side + "-" + k}
-                      style={{
-                        position: "absolute",
-                        left: side < 0 ? "calc(50% - 13px)" : "calc(50% + 8px)",
-                        top: 3 + k * 8,
-                        width: 5,
-                        height: 1,
-                        background: "#5A5F67",
-                      }}
-                    />
-                  ))
-                )}
-                <span style={{ position: "absolute", left: "calc(50% - 2px)", top: 0, bottom: 0, width: 4, borderRadius: 2, background: "#08090A", boxShadow: "inset 0 0 2px #000" }} />
-                <span
-                  style={{
-                    position: "absolute",
-                    left: "calc(50% - 11px)",
-                    top: pos + "%",
-                    width: 22,
-                    height: 12,
-                    borderRadius: 2,
-                    background: "linear-gradient(180deg, #4A4E55 0%, #2A2D32 45%, #1A1C1F 55%, #34373D 100%)",
-                    border: "1px solid #5A5F67",
-                    boxShadow: "0 2px 3px rgba(0,0,0,0.7)",
-                  }}
-                >
-                  <span style={{ position: "absolute", left: 2, right: 2, top: 5, height: 2, background: isActive ? "#FFB82E" : isDone ? "#A7F3B8" : "#D9DDE2" }} />
-                </span>
-              </span>
-            </button>
-          );
-        })}
-      </div>
-      <div style={{ textAlign: "center", fontSize: 17, fontWeight: 700, color: "#ECEEF1", padding: "6px 4px 0", lineHeight: 1.2 }}>
-        {stripCaption}
-      </div>
-    </div>
-  );
+  const handleInitReset = () => {
+    if (!initConfirm) {
+      setInitConfirm(true);
+      window.setTimeout(() => setInitConfirm(false), 3200);
+      return;
+    }
+    setInitConfirm(false);
+    stopSpeaking();
+    setState((prev) => ({
+      ...FRESH_STATE,
+      textSize: prev.textSize,
+      sunoAuth: prev.sunoAuth,
+      syncConfig: prev.syncConfig,
+    }));
+    setStepIdx(0);
+    setChoiceIdx(0);
+    setWildPreview(null);
+    setCustomEditing(false);
+    setLyricsEditing(false);
+    setScreen("home");
+    showToast("Fresh 8-Track session ready");
+  };
 
-  const editCards = useMemo(() => {
-    const items: { label: string; desc: string; icon: string; accent: string; action: () => void }[] = (
-      [1, 2, 3, 4, 5, 6, 7, 8] as TrackNum[]
-    ).map((t) => {
-      const steps = activeSteps.filter((s) => s.track === t);
-      const pickedNames = steps
-        .map((s) => {
-          if (state.wildcards[s.id]) return "Wild: " + state.wildcards[s.id]!.label;
-          const p = state.picks[s.id];
-          if (!p) return null;
-          if (p === "custom") return state.customs[s.id] || "Custom";
-          const found = STEPS.find((x) => x.id === s.id)?.choices.find((c) => c.id === p);
-          return found?.label || p;
-        })
-        .filter(Boolean);
-      const icons: Record<TrackNum, string> = {
-        1: "home",
-        2: "phone-rec",
-        3: "dutch-minimal-clash",
-        4: "hook-motif",
-        5: "supersaw-acid",
-        6: "deep-male",
-        7: "mono-vortex",
-        8: "club-master",
+  const handleImportBackup = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const parsed = parseBackupJson(String(reader.result || ""));
+      if (!parsed) {
+        showToast("Invalid backup file");
+        return;
+      }
+      const imported = parsed.library || [];
+      const byId = new Map<string, SavedSong>();
+      [...imported, ...savedSongs].forEach((s) => byId.set(s.id, s));
+      setSavedSongs(Array.from(byId.values()));
+      showToast(`Loaded ${imported.length} songs from backup ✓`);
+    };
+    reader.readAsText(file);
+    e.target.value = "";
+  };
+
+  const handleSendMagicLink = async () => {
+    if (!syncUrlDraft.trim() || !syncKeyDraft.trim() || !syncEmailDraft.trim()) {
+      showToast("Fill in Project URL, Anon Key & Email");
+      return;
+    }
+    try {
+      setSyncBusy(true);
+      const nextCfg: SupabaseSyncConfig = {
+        ...state.syncConfig,
+        enabled: true,
+        url: syncUrlDraft.trim(),
+        anonKey: syncKeyDraft.trim(),
+        email: syncEmailDraft.trim(),
       };
-      return {
-        label: "Track " + t + ": " + TRACK_FULL_NAMES[t],
-        desc: pickedNames.length > 0 ? pickedNames.join(" + ") : "Not set yet — tap OK to pick.",
-        icon: icons[t],
-        accent: completedTracks.has(t) ? "#10B981" : "#38BDF8",
-        action: () => openTrack(t),
-      };
-    });
-    items.push({
-      label: "Output Desk",
-      desc: "View and copy Style, Lyrics, Exclude & Layer Pack.",
-      icon: "output",
-      accent: "#F59E0B",
-      action: () => setScreen("output"),
-    });
-    return items;
-  }, [activeSteps, completedTracks, state]);
+      await sendMagicLink(nextCfg);
+      setState((s) => ({ ...s, syncConfig: nextCfg }));
+      showToast("Check your email for the sign-in link ✓");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Magic link failed");
+    } finally {
+      setSyncBusy(false);
+    }
+  };
 
-  const activeOutContent =
+  const handleSyncNow = async () => {
+    try {
+      setSyncBusy(true);
+      const res = await syncLibraryWithSupabase(state.syncConfig, savedSongs);
+      if (res.songs) setSavedSongs(res.songs);
+      showToast(res.msg || "Synced ✓");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Sync failed");
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
+  const currentOutText =
     outTab === "style"
-      ? { label: "STYLE BOX", count: output.style.length + "/1000", text: output.style }
+      ? output.style
       : outTab === "lyrics"
-      ? { label: "LYRICS & CUES", count: output.lyrics.length + "/5000", text: output.lyrics }
+      ? output.lyrics
       : outTab === "exclude"
-      ? { label: "EXCLUDE BOX", count: output.exclude.length + "/1000", text: output.exclude }
-      : { label: "GEMINI LAYER PACK", count: "9 LAYERS", text: output.layerPack };
+      ? output.exclude
+      : outTab === "title"
+      ? output.title
+      : output.trickSummary.join("\n") || "No tricks picked yet.";
 
-  const anyPicks = Object.keys(state.picks).length > 0 || Object.keys(state.wildcards).length > 0;
+  const currentOutLimit =
+    outTab === "style" || outTab === "exclude" ? 1000 : outTab === "lyrics" ? 5000 : outTab === "title" ? 80 : 0;
+
+  const isCurrentSavedFav = savedSongs.some((s) => s.title === output.title && s.favourite);
+  const micSupported = Boolean(getSpeechRecognitionCtor());
 
   return (
     <div
       style={{
-        height: "100%",
+        height: "100dvh",
         width: "100%",
-        maxWidth: 480,
+        maxWidth: 460,
         margin: "0 auto",
         background: METAL_BG,
-        color: "#F1F5F9",
+        color: "#F3F6F8",
+        fontFamily: "'Inter', 'SF Pro Rounded', system-ui, -apple-system, sans-serif",
         display: "flex",
         flexDirection: "column",
         overflow: "hidden",
         position: "relative",
-        borderLeft: "1px solid #1E242F",
-        borderRight: "1px solid #1E242F",
+        boxSizing: "border-box",
+        padding: "8px 10px 10px",
+        gap: 7,
       }}
     >
-      {/* EIGHT TRACK header plate */}
-      <HeaderPlate version={APP_VERSION} />
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="application/json,.json"
+        style={{ display: "none" }}
+        onChange={handleImportBackup}
+      />
 
-      {/* Top Rack Control Bar */}
-      <header
-        style={{
-          display: "flex",
-          gap: 6,
-          padding: "8px 10px 0",
-          flexShrink: 0,
-        }}
-      >
-        <button type="button" onClick={() => setScreen("home")} style={topBtn(screen === "home")}>
-          Home
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setEditIdx(0);
-            setScreen("edit");
-          }}
-          style={topBtn(screen === "edit")}
-        >
-          Edit
-        </button>
-        <button type="button" onClick={() => setScreen("init")} style={topBtn(screen === "init", true)}>
-          Init
-        </button>
-        <button
-          type="button"
-          onClick={() => setState((prev) => ({ ...prev, textSize: NEXT_SIZE[prev.textSize] }))}
-          style={topBtn(false)}
-          aria-label="Text size"
-        >
-          Size {SIZE_LABEL[state.textSize]}
-        </button>
-      </header>
-
-      {/* 8-Channel Studio LED Strip */}
-      {renderEightChannelStrip()}
-
-      {/* Toast Banner */}
-      {toast && (
-        <div
-          role="status"
-          style={{
-            position: "absolute",
-            top: 12,
-            left: 16,
-            right: 16,
-            zIndex: 30,
-            background: "#0F2922",
-            border: "1px solid #10B981",
-            color: "#A7F3D0",
-            borderRadius: 10,
-            padding: "8px 12px",
-            fontSize: 13.5,
-            fontWeight: 700,
-            textAlign: "center",
-            boxShadow: "0 8px 24px rgba(0,0,0,0.45)",
-          }}
-        >
-          {toast}
+      {/* TOP STUDIO HEADER PLATE + UTILITY ROW */}
+      <div style={{ display: "flex", flexDirection: "column", gap: 5, flexShrink: 0 }}>
+        <HeaderPlate version={APP_VERSION} />
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(6, 1fr)", gap: 5 }}>
+          <button type="button" style={TOP_BTN} onClick={() => { stopSpeaking(); setScreen("home"); }}>
+            Home
+          </button>
+          <button
+            type="button"
+            style={{ ...TOP_BTN, borderColor: screen === "songs" ? "#4FE3D6" : "#3C4048" }}
+            onClick={() => { stopSpeaking(); setScreen("songs"); }}
+          >
+            Songs
+          </button>
+          <button
+            type="button"
+            style={{ ...TOP_BTN, borderColor: screen === "edit" ? "#4FE3D6" : "#3C4048" }}
+            onClick={() => { stopSpeaking(); setEditIdx(activeTrackNum - 1); setScreen("edit"); }}
+          >
+            Edit
+          </button>
+          <button
+            type="button"
+            style={{
+              ...TOP_BTN,
+              borderColor: initConfirm ? "#EF4444" : "#3C4048",
+              color: initConfirm ? "#FCA5A5" : "#E7ECEF",
+            }}
+            onClick={handleInitReset}
+          >
+            {initConfirm ? "Sure?" : "Init"}
+          </button>
+          <button
+            type="button"
+            style={TOP_BTN}
+            onClick={() => setState((s) => ({ ...s, textSize: NEXT_SIZE[s.textSize] }))}
+            title="Text size"
+          >
+            {SIZE_LABEL[state.textSize]}
+          </button>
+          <button
+            type="button"
+            aria-label="Read card aloud"
+            style={{
+              ...TOP_BTN,
+              padding: "5px 7px",
+              borderColor: speaking ? "#4FE3D6" : "#3C4048",
+              color: speaking ? "#4FE3D6" : "#E7ECEF",
+            }}
+            onClick={toggleSpeak}
+            title="Read aloud"
+          >
+            {speaking ? "⏹" : "🔊"}
+          </button>
         </div>
-      )}
+      </div>
 
-      {/* MAIN SCREEN BAY (never scrolls) */}
-      <main
+      {/* 8-TRACK LED FADER STRIP + FULL PLAIN-ENGLISH TRACK NAME */}
+      <div style={{ ...panelStyle, padding: "7px 10px 6px", flexShrink: 0 }}>
+        <Screws inset={4} />
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(8, 1fr)", gap: 5, marginBottom: 5 }}>
+          {([1, 2, 3, 4, 5, 6, 7, 8] as TrackNum[]).map((num) => {
+            const st = trackStatus[num];
+            const ledColor = st === "current" ? "#F59E0B" : st === "done" ? "#10B981" : "#2D3138";
+            const glow =
+              st === "current"
+                ? "0 0 8px rgba(245,158,11,0.85)"
+                : st === "done"
+                ? "0 0 6px rgba(16,185,129,0.75)"
+                : "none";
+            return (
+              <button
+                key={num}
+                type="button"
+                onClick={() => {
+                  const idx = activeSteps.findIndex((s) => s.track === num);
+                  if (idx >= 0) {
+                    setScreen("wizard");
+                    goToStep(idx);
+                  }
+                }}
+                style={{
+                  background: st === "current" ? "#26221B" : "#15171B",
+                  border: st === "current" ? "1px solid #B47A1E" : "1px solid #2A2D33",
+                  borderRadius: 6,
+                  padding: "4px 2px 3px",
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: "center",
+                  gap: 3,
+                  cursor: "pointer",
+                }}
+              >
+                <span style={{ width: "70%", height: 5, borderRadius: 3, background: ledColor, boxShadow: glow }} />
+                <span
+                  style={{
+                    fontSize: 11,
+                    fontWeight: 900,
+                    color: st === "current" ? "#FDE68A" : st === "done" ? "#A7F3D0" : "#7A828D",
+                  }}
+                >
+                  {num}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            fontSize: Math.round(13 * scale),
+            fontWeight: 800,
+            color: "#D8E4E8",
+            letterSpacing: "0.01em",
+          }}
+        >
+          <span>Track {activeTrackNum} · {TRACK_LABELS[activeTrackNum].name}</span>
+          <span style={{ fontSize: 11, color: "#7E8C96", fontWeight: 700 }}>
+            {APP_VERSION} {state.miniMode ? "· MINI" : ""}
+          </span>
+        </div>
+      </div>
+
+      {/* MAIN STATIC STUDIO CARD (ZERO SCROLLING) */}
+      <div
         style={{
+          ...cardStyle,
           flex: 1,
           minHeight: 0,
           display: "flex",
           flexDirection: "column",
-          padding: "6px 10px 6px",
           overflow: "hidden",
+          padding: "10px 18px",
         }}
       >
-        {/* HOME SCREEN */}
+        <div style={{ position: "absolute", left: 5, top: "50%", transform: "translateY(-50%)", pointerEvents: "none" }}>
+          <VuMeter level={screen === "output" ? 9 : 6} />
+        </div>
+        <div style={{ position: "absolute", right: 5, top: "50%", transform: "translateY(-50%)", pointerEvents: "none" }}>
+          <VuMeter level={screen === "output" ? 9 : 6} flip />
+        </div>
+
+        {/* === HOME SCREEN === */}
         {screen === "home" && (
-          <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 10, minHeight: 0 }}>
-            <div
-              style={{
-                flex: 1,
-                minHeight: 0,
-                ...cardStyle(false),
-                padding: "14px 12px",
-                display: "flex",
-                flexDirection: "column",
-                alignItems: "center",
-                justifyContent: "center",
-                textAlign: "center",
-                gap: 12,
-              }}
-            >
-              <div style={{ flex: "1 1 0", minHeight: 0, width: "100%", display: "flex", gap: 6 }}><VuMeter level={0.55} /><div style={{ flex: 1, minWidth: 0, minHeight: 0, display: "flex", alignItems: "center", justifyContent: "center" }}><div style={{ width: "100%", height: "100%" }}><StudioIcon name="home" /></div></div><VuMeter level={0.62} flip /></div>
-              <div style={{ fontSize: fs.cardTitle, fontWeight: 800, color: "#F8FAFC" }}>
-                {anyPicks ? completedTracks.size + " of 8 tracks lit" : "Build a full track in 8 steps"}
-              </div>
-              <div style={{ fontSize: fs.desc, color: "#9BA7B8", lineHeight: 1.45, maxWidth: 300 }}>
-                {anyPicks
-                  ? "Jump back in where you left off, or open Output Desk straight away."
-                  : "One simple choice at a time. All the studio mix & Suno 6.1 rules run under the hood."}
-              </div>
-
-              {/* Compact Studio Switches */}
-              <div style={{ display: "flex", gap: 8, marginTop: 4, flexWrap: "wrap", justifyContent: "center" }}>
-                <button
-                  type="button"
-                  onClick={() => setState((p) => ({ ...p, monoMode: !p.monoMode }))}
-                  style={{
-                    background: state.monoMode ? "#2D1E0B" : "#12161E",
-                    border: "1px solid " + (state.monoMode ? "#F59E0B" : "#2D3748"),
-                    color: state.monoMode ? "#FCD34D" : "#94A3B8",
-                    borderRadius: 10,
-                    padding: "7px 12px",
-                    fontSize: 12.5,
-                    fontWeight: 700,
-                    cursor: "pointer",
-                  }}
-                >
-                  Mono Mode: {state.monoMode ? "ON" : "OFF"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEndpointDraft(state.sunoConfig.endpoint);
-                    setTokenDraft(state.sunoConfig.token);
-                    setScreen("sunoSettings");
-                  }}
-                  style={{
-                    background: state.sunoConfig.endpoint ? "#0F2922" : "#12161E",
-                    border: "1px solid " + (state.sunoConfig.endpoint ? "#10B981" : "#2D3748"),
-                    color: state.sunoConfig.endpoint ? "#6EE7B7" : "#94A3B8",
-                    borderRadius: 10,
-                    padding: "7px 12px",
-                    fontSize: 12.5,
-                    fontWeight: 700,
-                    cursor: "pointer",
-                  }}
-                >
-                  ⚙ Suno Hook{state.sunoConfig.endpoint ? " · ON" : ""}
-                </button>
-              </div>
+          <div
+            style={{
+              flex: 1,
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              justifyContent: "space-between",
+              textAlign: "center",
+              padding: "6px 4px",
+            }}
+          >
+            <div style={{ width: "86%", maxWidth: 250, height: 155 }}>
+              <StudioIcon name="home" />
             </div>
-
-            <ControlRow
-              onOk={() => openStep(0)}
-              okLabel="OK"
-              rightSlot={
-                anyPicks ? (
-                  <button
-                    type="button"
-                    onClick={() => setScreen("output")}
-                    style={{ ...smallBtn, width: 84, height: 76, alignSelf: "center", flexShrink: 0, fontSize: 14 }}
-                  >
-                    Output
-                  </button>
-                ) : undefined
-              }
-            />
-          </div>
-        )}
-
-        {/* STEP WIZARD SCREEN */}
-        {screen === "step" && currentStep && (
-          <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 8, minHeight: 0 }}>
-            {/* Step header with optional back arrow & Wildcard button */}
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-                {safeStepIdx > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSlideDir("l");
-                      openStep(safeStepIdx - 1);
-                    }}
-                    aria-label="Back one step"
-                    style={{
-                      width: 34,
-                      height: 34,
-                      borderRadius: 8,
-                      border: "1px solid #334155",
-                      background: "#1C212A",
-                      color: "#CBD5E1",
-                      fontSize: 18,
-                      fontWeight: 700,
-                      cursor: "pointer",
-                      flexShrink: 0,
-                    }}
-                  >
-                    ←
-                  </button>
-                )}
-                <div style={{ minWidth: 0 }}>
-                  <div
-                    style={{
-                      fontSize: fs.q,
-                      fontWeight: 800,
-                      color: "#F8FAFC",
-                      lineHeight: 1.2,
-                    }}
-                  >
-                    {currentStep.question}
-                  </div>
-                </div>
-              </div>
-
+            <div>
+              <h1 style={{ margin: "0 0 6px", fontSize: Math.round(25 * scale), fontWeight: 900, color: "#F6FAFC" }}>
+                Eight Track Studio
+              </h1>
+              <p style={{ margin: 0, fontSize: Math.round(15 * scale), lineHeight: 1.4, color: "#B4C2CC" }}>
+                Build a pro Suno track one clear picture at a time. No scrolling. Press OK to move forward.
+              </p>
+            </div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "center" }}>
               <button
                 type="button"
-                onClick={triggerWildcard}
                 style={{
-                  height: 36,
-                  padding: "0 11px",
-                  borderRadius: 10,
-                  border: "1px solid #A855F7",
-                  background: wildPreview ? "#3B175E" : "#221336",
-                  color: "#E9D5FF",
-                  fontSize: 13,
-                  fontWeight: 800,
-                  cursor: "pointer",
-                  flexShrink: 0,
-                  whiteSpace: "nowrap",
+                  ...PILL_BTN,
+                  borderColor: state.miniMode ? "#10B981" : "#3B4048",
+                  color: state.miniMode ? "#6EE7B7" : "#DCE3E8",
                 }}
+                onClick={() => setState((s) => ({ ...s, miniMode: !s.miniMode }))}
               >
-                ⚡ Wild
+                Mini Mode: {state.miniMode ? "ON" : "OFF"}
               </button>
-            </div>
-
-            {/* ONE BIG CARD AT A TIME */}
-            {(() => {
-              const ch = currentChoices[choiceIdx] || currentChoices[0];
-              const isWild = Boolean(wildPreview);
-              const accent = isWild ? "#A855F7" : ch?.accent || "#38BDF8";
-              return (
-                <div key={animKey} style={{ flex: 1, minHeight: 0, display: "flex", gap: 6, animation: (slideDir === "r" ? "etInR" : "etInL") + " 160ms ease-out" }}>
-                <VuMeter level={isWild ? 0.85 : 0.5 + ((choiceIdx * 7) % 5) * 0.08} />
-                <div
-                  style={{
-                    flex: 1,
-                    minWidth: 0,
-                    minHeight: 0,
-                    ...cardStyle(isWild),
-                    padding: "30px 10px 12px",
-                    display: "flex",
-                    flexDirection: "column",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    textAlign: "center",
-                    gap: 6,
-                    animation: (slideDir === "r" ? "etInR" : "etInL") + " 160ms ease-out",
-                    position: "relative",
-                  }}
-                >
-                  <div
-                    style={{
-                      position: "absolute",
-                      top: 10,
-                      left: 14,
-                      right: 14,
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      fontSize: 12,
-                      fontWeight: 700,
-                      color: isWild ? "#D8B4FE" : "#64748B",
-                    }}
-                  >
-                    <span>{isWild ? "⚡ WILDCARD" : currentStep.hint}</span>
-                    <span>{isWild ? "ROLL" : choiceIdx + 1 + " / " + currentChoices.length}</span>
-                  </div>
-
-                  <div style={{ width: "100%", flex: "1 1 0", minHeight: 0, display: "flex", alignItems: "center", justifyContent: "center", padding: "0 2px" }}><div style={{ width: "112%", height: "116%", margin: "-4% -6%" }}><StudioIcon name={isWild ? "wild" : ch.id} wildLabel={isWild ? wildPreview!.label : undefined} /></div></div>
-
-                  <div style={{ fontSize: fs.cardTitle, fontWeight: 800, color: "#F8FAFC", lineHeight: 1.2 }}>
-                    {isWild ? wildPreview!.label : ch.label}
-                  </div>
-
-                  {!isWild && ch.id === "custom" && editingCustom ? (
-                    <div style={{ width: "100%", maxWidth: 320 }}>
-                      <input
-                        ref={inputRef}
-                        type="text"
-                        value={customDraft}
-                        onChange={(e) => setCustomDraft(e.target.value)}
-                        placeholder="Type your own idea..."
-                        maxLength={140}
-                        style={{
-                          width: "100%",
-                          padding: "12px 14px",
-                          borderRadius: 10,
-                          border: "2px solid #38BDF8",
-                          background: "#0F131A",
-                          color: "#F8FAFC",
-                          fontSize: 16,
-                          fontWeight: 600,
-                          outline: "none",
-                        }}
-                      />
-                    </div>
-                  ) : (
-                    <div style={{ fontSize: fs.desc, color: "#DDE1E6", lineHeight: 1.35, maxWidth: 300 }}>
-                      {isWild ? wildPreview!.desc : ch.desc}
-                    </div>
-                  )}
-
-                  {!isWild && ch.bpm && (
-                    <div
-                      style={{
-                        background: "#0B0D0F",
-                        border: "1px solid #3A3D43",
-                        color: "#7DEDE3",
-                        borderRadius: 999,
-                        padding: "3px 12px",
-                        fontSize: 13,
-                        fontWeight: 700,
-                      }}
-                    >
-                      Suggested: {ch.bpm} BPM, {ch.musicalKey}
-                    </div>
-                  )}
-                </div>
-                <VuMeter level={isWild ? 0.8 : 0.62 - ((choiceIdx * 3) % 4) * 0.07} flip />
-                </div>
-              );
-            })()}
-
-            {/* BOTTOM CONTROLS: ‹  OK  › */}
-            <ControlRow
-              onLeft={() => browseChoices(-1)}
-              onRight={() => browseChoices(1)}
-              onOk={handleStepOk}
-              tint={wildPreview ? "violet" : "red"}
-            />
-          </div>
-        )}
-
-        {/* EDIT JUMP SCREEN (one card at a time) */}
-        {screen === "edit" && (
-          <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 10, minHeight: 0 }}>
-            <div>
-              <div style={{ fontSize: 11, fontWeight: 800, color: "#38BDF8", letterSpacing: "0.08em" }}>
-                JUMP TO ANY TRACK
-              </div>
-              <div style={{ fontSize: fs.q, fontWeight: 800 }}>Which track to edit?</div>
-            </div>
-
-            {(() => {
-              const card = editCards[editIdx];
-              return (
-                <div
-                  key={"edit-" + editIdx}
-                  style={{
-                    flex: 1,
-                    minHeight: 0,
-                    ...cardStyle(false),
-                    padding: "28px 10px 14px",
-                    display: "flex",
-                    flexDirection: "column",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    textAlign: "center",
-                    gap: 12,
-                    position: "relative",
-                  }}
-                >
-                  <div style={{ position: "absolute", top: 10, right: 14, fontSize: 12, fontWeight: 700, color: "#64748B" }}>
-                    {editIdx + 1} / {editCards.length}
-                  </div>
-                  <div style={{ width: "100%", flex: "1 1 0", minHeight: 0, height: "112%" }}><StudioIcon name={card.icon} /></div>
-                  <div style={{ fontSize: fs.cardTitle, fontWeight: 800 }}>{card.label}</div>
-                  <div style={{ fontSize: fs.desc, color: "#CBD5E1", maxWidth: 300, lineHeight: 1.4 }}>
-                    {card.desc}
-                  </div>
-                </div>
-              );
-            })()}
-
-            <ControlRow
-              onLeft={() => setEditIdx((i) => (i - 1 + editCards.length) % editCards.length)}
-              onRight={() => setEditIdx((i) => (i + 1) % editCards.length)}
-              onOk={() => editCards[editIdx].action()}
-            />
-          </div>
-        )}
-
-        {/* INIT ONE-TAP CONFIRM SCREEN */}
-        {screen === "init" && (
-          <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 10, minHeight: 0 }}>
-            <div
-              style={{
-                flex: 1,
-                minHeight: 0,
-                ...cardStyle(false),
-                border: "1px solid #8E1410",
-                padding: "18px 14px",
-                display: "flex",
-                flexDirection: "column",
-                alignItems: "center",
-                justifyContent: "center",
-                textAlign: "center",
-                gap: 14,
-              }}
-            >
-              <div style={{ width: "100%", flex: "1 1 0", minHeight: 0, height: "112%" }}><StudioIcon name="warn" /></div>
-              <div style={{ fontSize: fs.cardTitle, fontWeight: 800, color: "#FEE2E2" }}>Clear everything?</div>
-              <div style={{ fontSize: fs.desc, color: "#FCA5A5", maxWidth: 300, lineHeight: 1.45 }}>
-                This resets all 8 tracks, wildcards and section tweaks back to a clean desk.
-              </div>
-            </div>
-
-            <ControlRow
-              onOk={() => {
-                setState((prev) => ({
-                  ...DEFAULT_STATE,
-                  textSize: prev.textSize,
-                  sunoConfig: prev.sunoConfig,
-                }));
-                setScreen("home");
-                showToast("Desk cleared.");
-              }}
-              okLabel="YES, CLEAR"
-              rightSlot={
-                <button
-                  type="button"
-                  onClick={() => setScreen("home")}
-                  style={{ ...smallBtn, width: 84, height: 76, alignSelf: "center", flexShrink: 0, fontSize: 14, lineHeight: 1.2 }}
-                >
-                  No,
-                  <br />
-                  keep it
+              {savedSongs.length > 0 && (
+                <button type="button" style={PILL_BTN} onClick={() => setScreen("songs")}>
+                  Saved Songs ({savedSongs.length})
                 </button>
-              }
-            />
+              )}
+            </div>
           </div>
         )}
 
-        {/* OUTPUT DESK SCREEN */}
-        {screen === "output" && (
-          <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 7, minHeight: 0 }}>
-            {/* Title & Mono toggle */}
+        {/* === WIZARD STEP SCREEN === */}
+        {screen === "wizard" && currentStep && (
+          <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 6 }}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-              <div style={{ minWidth: 0 }}>
-                <div style={{ fontSize: 11, fontWeight: 800, color: "#10B981", letterSpacing: "0.08em" }}>
-                  {output.bpm} BPM · {output.musicalKey} · READY TO PASTE
-                </div>
+              <button type="button" onClick={stepBack} style={{ ...PILL_BTN, padding: "4px 9px", fontSize: 12 }}>
+                ← Back
+              </button>
+              <div style={{ textAlign: "center", flex: 1, minWidth: 0 }}>
                 <div
                   style={{
-                    fontSize: fs.title,
+                    fontSize: Math.round(14.5 * scale),
                     fontWeight: 800,
+                    color: "#9BF5EC",
                     whiteSpace: "nowrap",
                     overflow: "hidden",
                     textOverflow: "ellipsis",
                   }}
                 >
-                  {output.title}
+                  {currentStep.id === "trickPlacement"
+                    ? `Place Trick ${placeIdx + 1} of ${state.selectedTricks.length}`
+                    : currentStep.question}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setState((p) => ({ ...p, monoMode: !p.monoMode }))}
-                style={{
-                  height: 32,
-                  padding: "0 9px",
-                  borderRadius: 8,
-                  border: "1px solid " + (state.monoMode ? "#F59E0B" : "#334155"),
-                  background: state.monoMode ? "#2D1E0B" : "#1C212A",
-                  color: state.monoMode ? "#FCD34D" : "#94A3B8",
-                  fontSize: 11.5,
-                  fontWeight: 800,
-                  cursor: "pointer",
-                  flexShrink: 0,
-                }}
-              >
-                Mono {state.monoMode ? "ON" : "OFF"}
-              </button>
+              {currentStep.id !== "lyricsInput" && currentStep.id !== "trickPlacement" ? (
+                <button
+                  type="button"
+                  onClick={triggerWildcard}
+                  style={{ ...PILL_BTN, padding: "4px 9px", fontSize: 12, borderColor: "#A855F7", color: "#E9D5FF" }}
+                >
+                  ⚡ Wild
+                </button>
+              ) : (
+                <span style={{ width: 58 }} />
+              )}
             </div>
 
-            {/* Output Box Tabs */}
-            <div style={{ display: "flex", gap: 5, flexShrink: 0 }}>
-              {availableOutTabs.map((tab) => {
-                const active = outTab === tab;
-                const labels: Record<OutputTab, string> = {
-                  style: "Style",
-                  lyrics: "Lyrics",
-                  exclude: "Exclude",
-                  layers: "Layer Pack",
-                };
-                return (
+            {currentStep.multiPick && state.selectedTricks.length > 0 && (
+              <div style={{ display: "flex", gap: 5, flexWrap: "wrap", justifyContent: "center", maxHeight: 54, overflow: "hidden" }}>
+                {state.selectedTricks.map((t, idx) => (
                   <button
-                    key={tab}
+                    key={t.id}
                     type="button"
-                    onClick={() => setOutTab(tab)}
+                    onClick={() => removeTrick(t.id)}
                     style={{
-                      flex: 1,
-                      height: 32,
-                      borderRadius: 8,
-                      border: "1px solid " + (active ? "#38BDF8" : "#2B3342"),
-                      background: active ? "#162A3A" : "#1A1F28",
-                      color: active ? "#7DD3FC" : "#94A3B8",
-                      fontSize: 12.5,
+                      background: "#132B29",
+                      border: "1px solid #2DD4BF",
+                      color: "#CCFBF1",
+                      borderRadius: 12,
+                      padding: "2px 8px",
+                      fontSize: 11.5,
                       fontWeight: 800,
                       cursor: "pointer",
                     }}
+                    title="Tap to remove"
                   >
-                    {labels[tab]}
+                    {idx + 1}. {t.label.slice(0, 18)} ×
                   </button>
-                );
-              })}
-            </div>
-
-            {/* Recessed Studio Output Monitor */}
-            <div
-              style={{
-                flex: 1,
-                minHeight: 0,
-                background: "#0A0C0E",
-                border: "1px solid #3A3D43",
-                borderRadius: 14,
-                padding: "10px 12px",
-                display: "flex",
-                flexDirection: "column",
-                gap: 6,
-                overflow: "hidden",
-              }}
-            >
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexShrink: 0 }}>
-                <span style={{ fontSize: 11, fontWeight: 800, color: "#F59E0B", letterSpacing: "0.08em" }}>
-                  {activeOutContent.label}
-                </span>
-                <span style={{ fontSize: 11, fontWeight: 700, color: "#64748B" }}>{activeOutContent.count}</span>
+                ))}
               </div>
-              <pre
+            )}
+
+            {currentStep.id === "trickPlacement" && state.selectedTricks[placeIdx] && (
+              <div
+                style={{
+                  background: "#1B1628",
+                  border: "1px solid #7C3AED",
+                  borderRadius: 8,
+                  padding: "5px 10px",
+                  textAlign: "center",
+                  fontSize: Math.round(13.5 * scale),
+                  fontWeight: 800,
+                  color: "#E9D5FF",
+                }}
+              >
+                {state.selectedTricks[placeIdx].label}
+              </div>
+            )}
+
+            {customEditing ? (
+              <div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "center", gap: 10 }}>
+                <div style={{ fontSize: Math.round(15 * scale), fontWeight: 800, color: "#E2F1F5", textAlign: "center" }}>
+                  Type or speak your idea:
+                </div>
+                <textarea
+                  value={customDraft}
+                  onChange={(e) => setCustomDraft(e.target.value)}
+                  placeholder="Describe what you want in plain words..."
+                  rows={4}
+                  autoFocus
+                  style={{
+                    width: "100%",
+                    boxSizing: "border-box",
+                    background: "#0B0D10",
+                    color: "#F8FAFC",
+                    border: "1px solid #38BDF8",
+                    borderRadius: 10,
+                    padding: 12,
+                    fontSize: Math.round(16 * scale),
+                    resize: "none",
+                    outline: "none",
+                  }}
+                />
+                {micSupported && (
+                  <button
+                    type="button"
+                    onClick={() => startDictation((t) => setCustomDraft((prev) => (prev ? prev + " " + t : t)))}
+                    style={{
+                      ...PILL_BTN,
+                      alignSelf: "center",
+                      borderColor: listening ? "#EF4444" : "#38BDF8",
+                      color: listening ? "#FCA5A5" : "#BAE6FD",
+                    }}
+                  >
+                    {listening ? "🎙 Listening… tap to stop" : "🎙 Speak Idea"}
+                  </button>
+                )}
+              </div>
+            ) : lyricsEditing ? (
+              <div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "center", gap: 8 }}>
+                <div style={{ fontSize: Math.round(13.5 * scale), color: "#9BF5EC", textAlign: "center", fontWeight: 700 }}>
+                  Use [square brackets] for cues, (round) for ad-libs
+                </div>
+                <textarea
+                  value={lyricsDraft}
+                  onChange={(e) => setLyricsDraft(e.target.value)}
+                  placeholder={"[Verse 1]\nPaste or speak your lyrics here...\n(Yeah, keep it locked)"}
+                  rows={6}
+                  autoFocus
+                  style={{
+                    width: "100%",
+                    boxSizing: "border-box",
+                    background: "#0B0D10",
+                    color: "#F8FAFC",
+                    border: "1px solid #4FE3D6",
+                    borderRadius: 10,
+                    padding: 10,
+                    fontSize: Math.round(14.5 * scale),
+                    lineHeight: 1.4,
+                    resize: "none",
+                    outline: "none",
+                  }}
+                />
+                {micSupported && (
+                  <button
+                    type="button"
+                    onClick={() => startDictation((t) => setLyricsDraft((prev) => (prev ? prev + "\n" + t : t)))}
+                    style={{
+                      ...PILL_BTN,
+                      alignSelf: "center",
+                      borderColor: listening ? "#EF4444" : "#4FE3D6",
+                      color: listening ? "#FCA5A5" : "#CCFBF1",
+                    }}
+                  >
+                    {listening ? "🎙 Listening… tap to stop" : "🎙 Speak Lyrics"}
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div
                 style={{
                   flex: 1,
                   minHeight: 0,
-                  margin: 0,
-                  overflowY: "auto",
-                  whiteSpace: "pre-wrap",
-                  wordBreak: "break-word",
-                  fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
-                  fontSize: state.textSize === "lg" ? 14 : 12.5,
-                  lineHeight: 1.5,
-                  color: "#E2E8F0",
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: "center",
+                  justifyContent: "space-around",
+                  textAlign: "center",
+                  gap: 6,
                 }}
               >
-                {activeOutContent.text}
-              </pre>
-            </div>
+                <div style={{ width: "84%", maxWidth: 235, height: currentStep.multiPick && state.selectedTricks.length ? 128 : 162 }}>
+                  <StudioIcon
+                    name={wildPreview ? "wild" : currentChoice?.id || currentChoice?.icon || "custom"}
+                    fallback={currentChoice?.icon}
+                    wildLabel={wildPreview?.label}
+                  />
+                </div>
+                <div style={{ padding: "0 4px" }}>
+                  <div
+                    style={{
+                      fontSize: Math.round(21 * scale),
+                      fontWeight: 900,
+                      color: wildPreview
+                        ? "#E9D5FF"
+                        : currentChoice?.id === DONE_MOVE_ON.id
+                        ? "#6EE7B7"
+                        : "#FFFFFF",
+                      lineHeight: 1.2,
+                      marginBottom: 5,
+                    }}
+                  >
+                    {wildPreview ? `⚡ ${wildPreview.label}` : currentChoice?.label}
+                  </div>
+                  <div
+                    style={{
+                      fontSize: Math.round(14.5 * scale),
+                      color: "#B9C7D1",
+                      lineHeight: 1.35,
+                      maxWidth: 320,
+                      margin: "0 auto",
+                    }}
+                  >
+                    {wildPreview ? wildPreview.desc : currentChoice?.desc}
+                  </div>
+                </div>
+                <div style={{ fontSize: 12, fontWeight: 700, color: "#6F7F8A" }}>
+                  {wildPreview
+                    ? "Wildcard · OK accepts · ‹ › cancels"
+                    : `${safeChoiceIdx + 1} of ${currentChoices.length}${currentStep.multiPick ? " · OK adds · Done is last" : ""}`}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
-            {/* Suno 6.1 & Sample Tip Strip */}
-            <div
-              style={{
-                background: "#161B24",
-                border: "1px solid #252E3D",
-                borderRadius: 10,
-                padding: "6px 10px",
-                fontSize: 11.5,
-                color: "#94A3B8",
-                lineHeight: 1.35,
-                flexShrink: 0,
-              }}
-            >
-              <strong style={{ color: "#7DD3FC" }}>6.1 Tip:</strong> {output.sunoTip}
-              {state.picks.sample && state.picks.sample !== "scratch" ? " · " + output.sampleTip : ""}
-            </div>
-
-            {/* Action Row: Tweak Loop + Layer Pack + Optional Suno Send */}
-            <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
-              <button
-                type="button"
-                onClick={() => {
-                  setTweakSecIdx(0);
-                  setTweakChoiceIdx(0);
-                  setTweakCustomEditing(false);
-                  setScreen("tweakSection");
-                }}
-                style={{
-                  flex: 1,
-                  height: 38,
-                  borderRadius: 10,
-                  border: "1px solid #A855F7",
-                  background: "#221336",
-                  color: "#E9D5FF",
-                  fontSize: 13,
-                  fontWeight: 800,
-                  cursor: "pointer",
-                }}
-              >
-                🎛 Tweak Section
-              </button>
-              <button
-                type="button"
-                onClick={() => copyText(output.layerPack, "Layer Pack")}
-                style={{
-                  flex: 1,
-                  height: 38,
-                  borderRadius: 10,
-                  border: "1px solid #334155",
-                  background: "#1C212A",
-                  color: "#E2E8F0",
-                  fontSize: 13,
-                  fontWeight: 800,
-                  cursor: "pointer",
-                }}
-              >
-                📋 Copy Layer Pack
-              </button>
-              {state.sunoConfig.endpoint.trim() !== "" && (
+        {/* === OUTPUT SCREEN === */}
+        {screen === "output" && (
+          <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", gap: 7 }}>
+            <div style={{ display: "flex", gap: 4, flexWrap: "nowrap", justifyContent: "space-between" }}>
+              {(
+                [
+                  { id: "style", label: "Style" },
+                  { id: "lyrics", label: "Lyrics" },
+                  ...(!state.miniMode ? [{ id: "exclude", label: "Exclude" }] : []),
+                  { id: "title", label: "Title" },
+                  ...(output.trickSummary.length ? [{ id: "tricks", label: "Tricks" }] : []),
+                  { id: "suno", label: "Suno" },
+                ] as { id: OutputTab; label: string }[]
+              ).map((tab) => (
                 <button
+                  key={tab.id}
                   type="button"
-                  disabled={sendingSuno}
-                  onClick={handleSendToSuno}
+                  onClick={() => setOutTab(tab.id)}
                   style={{
-                    height: 38,
-                    padding: "0 12px",
-                    borderRadius: 10,
-                    border: "1px solid #10B981",
-                    background: "#0F2922",
-                    color: "#6EE7B7",
-                    fontSize: 12.5,
+                    flex: 1,
+                    background: outTab === tab.id ? "#183333" : "#15181C",
+                    color: outTab === tab.id ? "#5EEAD4" : "#9AA8B3",
+                    border: outTab === tab.id ? "1px solid #2DD4BF" : "1px solid #2C3138",
+                    borderRadius: 7,
+                    padding: "6px 4px",
+                    fontSize: 12,
                     fontWeight: 800,
                     cursor: "pointer",
                   }}
                 >
-                  {sendingSuno ? "..." : "▶ Suno"}
+                  {copiedKey === tab.id ? "✓ " : ""}
+                  {tab.label}
                 </button>
-              )}
+              ))}
             </div>
 
-            {/* Bottom Controls: ‹  COPY  › */}
-            <ControlRow
-              onLeft={() => {
-                const idx = availableOutTabs.indexOf(outTab);
-                setOutTab(availableOutTabs[(idx - 1 + availableOutTabs.length) % availableOutTabs.length]);
-              }}
-              onRight={() => {
-                const idx = availableOutTabs.indexOf(outTab);
-                setOutTab(availableOutTabs[(idx + 1) % availableOutTabs.length]);
-              }}
-              onOk={() => copyText(activeOutContent.text, activeOutContent.label)}
-              okLabel="COPY"
-            />
-          </div>
-        )}
-
-        {/* FEEDBACK LOOP STEP 1: PICK SECTION */}
-        {screen === "tweakSection" && (
-          <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 10, minHeight: 0 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <button
-                type="button"
-                onClick={() => setScreen("output")}
+            {outTab === "suno" ? (
+              <div
                 style={{
-                  width: 34,
-                  height: 34,
-                  borderRadius: 8,
-                  border: "1px solid #334155",
-                  background: "#1C212A",
-                  color: "#CBD5E1",
-                  fontSize: 18,
-                  fontWeight: 700,
-                  cursor: "pointer",
+                  flex: 1,
+                  minHeight: 0,
+                  background: "#0C0E11",
+                  border: "1px solid #2A3038",
+                  borderRadius: 10,
+                  padding: 10,
+                  display: "flex",
+                  flexDirection: "column",
+                  justifyContent: "space-between",
+                  gap: 8,
                 }}
               >
-                ←
-              </button>
-              <div>
-                <div style={{ fontSize: 11, fontWeight: 800, color: "#A855F7", letterSpacing: "0.08em" }}>
-                  FEEDBACK LOOP · STEP 1 OF 2
-                </div>
-                <div style={{ fontSize: fs.q, fontWeight: 800 }}>Which section to tweak?</div>
-              </div>
-            </div>
-
-            {(() => {
-              const sec = output.sections[tweakSecIdx] || output.sections[0];
-              return (
-                <div
-                  style={{
-                    flex: 1,
-                    minHeight: 0,
-                    ...cardStyle(true),
-                    borderRadius: 12,
-                    padding: 18,
-                    display: "flex",
-                    flexDirection: "column",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    textAlign: "center",
-                    gap: 12,
-                    position: "relative",
-                  }}
-                >
-                  <div style={{ position: "absolute", top: 10, right: 14, fontSize: 12, fontWeight: 700, color: "#94A3B8" }}>
-                    {tweakSecIdx + 1} / {output.sections.length}
-                  </div>
-                  <div style={{ width: "100%", flex: "1 1 0", minHeight: 0, height: "112%" }}><StudioIcon name="tweak" /></div>
-                  <div style={{ fontSize: fs.cardTitle, fontWeight: 800 }}>{sec.name}</div>
-                  <div style={{ fontSize: fs.desc, color: "#CBD5E1", maxWidth: 300, lineHeight: 1.4 }}>
-                    Current cue: {sec.cue}
-                  </div>
-                </div>
-              );
-            })()}
-
-            <ControlRow
-              onLeft={() => setTweakSecIdx((i) => (i - 1 + output.sections.length) % output.sections.length)}
-              onRight={() => setTweakSecIdx((i) => (i + 1) % output.sections.length)}
-              onOk={() => {
-                setTweakChoiceIdx(0);
-                setTweakCustomEditing(false);
-                setScreen("tweakChoice");
-              }}
-              tint="violet"
-            />
-          </div>
-        )}
-
-        {/* FEEDBACK LOOP STEP 2: PICK TWEAK */}
-        {screen === "tweakChoice" && (
-          <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 10, minHeight: 0 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <button
-                type="button"
-                onClick={() => setScreen("tweakSection")}
-                style={{
-                  width: 34,
-                  height: 34,
-                  borderRadius: 8,
-                  border: "1px solid #334155",
-                  background: "#1C212A",
-                  color: "#CBD5E1",
-                  fontSize: 18,
-                  fontWeight: 700,
-                  cursor: "pointer",
-                }}
-              >
-                ←
-              </button>
-              <div>
-                <div style={{ fontSize: 11, fontWeight: 800, color: "#A855F7", letterSpacing: "0.08em" }}>
-                  TWEAKING: {output.sections[tweakSecIdx]?.name.toUpperCase()}
-                </div>
-                <div style={{ fontSize: fs.q, fontWeight: 800 }}>How should we shift it?</div>
-              </div>
-            </div>
-
-            {(() => {
-              const tw = TWEAK_CHOICES[tweakChoiceIdx];
-              return (
-                <div
-                  style={{
-                    flex: 1,
-                    minHeight: 0,
-                    ...cardStyle(true),
-                    borderRadius: 12,
-                    padding: 18,
-                    display: "flex",
-                    flexDirection: "column",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    textAlign: "center",
-                    gap: 12,
-                    position: "relative",
-                  }}
-                >
-                  <div style={{ position: "absolute", top: 10, right: 14, fontSize: 12, fontWeight: 700, color: "#94A3B8" }}>
-                    {tweakChoiceIdx + 1} / {TWEAK_CHOICES.length}
-                  </div>
-                  <div style={{ width: "100%", flex: "1 1 0", minHeight: 0, height: "112%" }}><StudioIcon name={{ darker: "dark-heavy", push: "aggressive-drive", brighter: "warm-uplifting", strip: "sparse-pulse", space: "filter-reverb", custom: "custom" }[tw.id] || "tweak"} /></div>
-                  <div style={{ fontSize: fs.cardTitle, fontWeight: 800 }}>{tw.label}</div>
-                  {tw.id === "custom" && tweakCustomEditing ? (
-                    <input
-                      ref={inputRef}
-                      type="text"
-                      value={tweakCustomText}
-                      onChange={(e) => setTweakCustomText(e.target.value)}
-                      placeholder="e.g. drop the hats, heavier sub"
-                      maxLength={100}
-                      style={{
-                        width: "100%",
-                        maxWidth: 300,
-                        padding: "12px 14px",
-                        borderRadius: 10,
-                        border: "2px solid #A855F7",
-                        background: "#0F131A",
-                        color: "#F8FAFC",
-                        fontSize: 15.5,
-                        outline: "none",
-                      }}
-                    />
-                  ) : (
-                    <div style={{ fontSize: fs.desc, color: "#CBD5E1", maxWidth: 300, lineHeight: 1.4 }}>
-                      {tw.desc}
+                {state.sunoAuth.accessToken && state.sunoAuth.proxyUrl ? (
+                  <>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <span style={{ fontSize: 13, fontWeight: 800, color: "#6EE7B7" }}>✓ Signed in with Suno</span>
+                      {sunoCredits !== null && (
+                        <span style={{ fontSize: 12, color: "#9BF5EC", fontWeight: 700 }}>{sunoCredits} credits left</span>
+                      )}
                     </div>
-                  )}
+                    <button
+                      type="button"
+                      disabled={sunoBusy}
+                      onClick={handleMakeInSuno}
+                      style={{
+                        background: "linear-gradient(180deg, #10B981 0%, #059669 100%)",
+                        color: "#052E16",
+                        border: "none",
+                        borderRadius: 10,
+                        padding: "11px 14px",
+                        fontSize: 15,
+                        fontWeight: 900,
+                        cursor: "pointer",
+                      }}
+                    >
+                      {sunoBusy ? "Making your song…" : "Make my song"}
+                    </button>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                      {sunoClips.slice(0, 2).map((clip) => (
+                        <div key={clip.id} style={{ background: "#15191F", border: "1px solid #2D3540", borderRadius: 8, padding: 6 }}>
+                          <div style={{ fontSize: 12, fontWeight: 800, color: "#E2E8F0", marginBottom: 4 }}>{clip.title}</div>
+                          {clip.audioUrl ? (
+                            <audio controls src={clip.audioUrl} style={{ width: "100%", height: 32 }} />
+                          ) : (
+                            <div style={{ fontSize: 11.5, color: "#94A3B8" }}>Status: {clip.status}</div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      style={{ ...PILL_BTN, alignSelf: "flex-end", fontSize: 11 }}
+                      onClick={() => setState((s) => ({ ...s, sunoAuth: { ...s.sunoAuth, accessToken: "" } }))}
+                    >
+                      Sign out
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <div style={{ fontSize: Math.round(13.5 * scale), color: "#DCE6EC", lineHeight: 1.4 }}>
+                      <strong style={{ color: "#5EEAD4" }}>Ready now:</strong> Tap <strong>Open in Suno</strong> below, then tap <strong>Copy next</strong> to paste Lyrics → Style → {state.miniMode ? "" : "Exclude → "}Title in order.
+                    </div>
+                    <div style={{ borderTop: "1px solid #232830", paddingTop: 8, display: "flex", flexDirection: "column", gap: 6 }}>
+                      <div style={{ fontSize: 12, fontWeight: 800, color: "#94A3B8" }}>
+                        Optional direct Suno OAuth (needs your Vercel proxy URL):
+                      </div>
+                      <input
+                        value={proxyDraft}
+                        onChange={(e) => setProxyDraft(e.target.value)}
+                        placeholder="https://your-eight-track.vercel.app"
+                        style={{
+                          background: "#13171D",
+                          color: "#F8FAFC",
+                          border: "1px solid #334155",
+                          borderRadius: 7,
+                          padding: "7px 9px",
+                          fontSize: 12.5,
+                        }}
+                      />
+                      <button
+                        type="button"
+                        disabled={sunoBusy}
+                        onClick={handleSignInSuno}
+                        style={{ ...PILL_BTN, borderColor: "#38BDF8", color: "#BAE6FD" }}
+                      >
+                        {sunoBusy ? "Connecting…" : "Sign in with Suno"}
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            ) : (
+              <div
+                style={{
+                  flex: 1,
+                  minHeight: 0,
+                  background: "#0B0D10",
+                  border: "1px solid #282E36",
+                  borderRadius: 10,
+                  padding: "9px 11px",
+                  display: "flex",
+                  flexDirection: "column",
+                  justifyContent: "space-between",
+                  overflow: "hidden",
+                }}
+              >
+                <div
+                  style={{
+                    fontSize: Math.round(13.5 * scale),
+                    lineHeight: 1.4,
+                    color: "#E7EFF4",
+                    whiteSpace: "pre-wrap",
+                    overflow: "hidden",
+                    display: "-webkit-box",
+                    WebkitLineClamp: 9,
+                    WebkitBoxOrient: "vertical",
+                  }}
+                >
+                  {currentOutText}
                 </div>
-              );
-            })()}
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    paddingTop: 6,
+                    borderTop: "1px solid #1E242B",
+                    fontSize: 11.5,
+                    color: "#7E8F9C",
+                    fontWeight: 700,
+                  }}
+                >
+                  <span>
+                    {currentOutLimit > 0 ? `${currentOutText.length} / ${currentOutLimit} chars` : `${output.trickSummary.length} tricks`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => copyText(currentOutText, outTab.toUpperCase(), outTab)}
+                    style={{
+                      ...PILL_BTN,
+                      padding: "4px 10px",
+                      fontSize: 12,
+                      borderColor: copiedKey === outTab ? "#10B981" : "#3B4048",
+                      color: copiedKey === outTab ? "#6EE7B7" : "#E2E8F0",
+                    }}
+                  >
+                    {copiedKey === outTab ? "✓ Copied" : `Copy ${outTab}`}
+                  </button>
+                </div>
+              </div>
+            )}
 
-            <ControlRow
-              onLeft={() => {
-                setTweakCustomEditing(false);
-                setTweakChoiceIdx((i) => (i - 1 + TWEAK_CHOICES.length) % TWEAK_CHOICES.length);
-              }}
-              onRight={() => {
-                setTweakCustomEditing(false);
-                setTweakChoiceIdx((i) => (i + 1) % TWEAK_CHOICES.length);
-              }}
-              onOk={applyTweak}
-              tint="violet"
-            />
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 7 }}>
+              <button
+                type="button"
+                onClick={handleOpenInSuno}
+                style={{
+                  background: "linear-gradient(180deg, #F59E0B 0%, #D97706 100%)",
+                  color: "#1C1917",
+                  border: "none",
+                  borderRadius: 9,
+                  padding: "10px 8px",
+                  fontSize: 13.5,
+                  fontWeight: 900,
+                  cursor: "pointer",
+                }}
+              >
+                Open in Suno ↗
+              </button>
+              <button
+                type="button"
+                onClick={handleCopyNext}
+                style={{
+                  background: "linear-gradient(180deg, #10B981 0%, #059669 100%)",
+                  color: "#052E16",
+                  border: "none",
+                  borderRadius: 9,
+                  padding: "10px 8px",
+                  fontSize: 13.5,
+                  fontWeight: 900,
+                  cursor: "pointer",
+                }}
+              >
+                Copy next: {copyOrder[copyStep % copyOrder.length]?.label} ({(copyStep % copyOrder.length) + 1}/{copyOrder.length})
+              </button>
+            </div>
+
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 5 }}>
+              <button
+                type="button"
+                style={PILL_BTN}
+                onClick={() => { setTweakStage("section"); setTweakSecIdx(0); setScreen("tweak"); }}
+              >
+                Tweak
+              </button>
+              <button type="button" style={PILL_BTN} onClick={() => { setLayerIdx(0); setScreen("layers"); }}>
+                Layers
+              </button>
+              <button
+                type="button"
+                style={{
+                  ...PILL_BTN,
+                  borderColor: isCurrentSavedFav ? "#F59E0B" : "#3B4048",
+                  color: isCurrentSavedFav ? "#FDE68A" : "#DCE3E8",
+                }}
+                onClick={() => saveCurrentSong(true)}
+              >
+                {isCurrentSavedFav ? "★ Saved" : "☆ Save"}
+              </button>
+              <button
+                type="button"
+                style={{
+                  ...PILL_BTN,
+                  borderColor: state.miniMode ? "#10B981" : "#3B4048",
+                  color: state.miniMode ? "#6EE7B7" : "#DCE3E8",
+                }}
+                onClick={() => {
+                  setState((s) => ({ ...s, miniMode: !s.miniMode }));
+                  if (!state.miniMode && outTab === "exclude") setOutTab("style");
+                  setCopyStep(0);
+                }}
+              >
+                Mini {state.miniMode ? "ON" : "OFF"}
+              </button>
+            </div>
           </div>
         )}
 
-        {/* OPTIONAL SUNO ENDPOINT SETTINGS */}
-        {screen === "sunoSettings" && (
-          <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 10, minHeight: 0 }}>
+        {/* === LAYER WORKFLOW SCREEN === */}
+        {screen === "layers" && output.layerCards[layerIdx] && (
+          <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", justifyContent: "space-between", textAlign: "center", gap: 6 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <button type="button" style={{ ...PILL_BTN, padding: "4px 9px", fontSize: 12 }} onClick={() => setScreen("output")}>
+                ← Output
+              </button>
+              <span style={{ fontSize: 13, fontWeight: 800, color: "#9BF5EC" }}>
+                Layer Workflow · {layerIdx + 1} of {output.layerCards.length}
+              </span>
+              <span style={{ width: 58 }} />
+            </div>
+            <div style={{ width: "78%", maxWidth: 210, height: 122, margin: "0 auto" }}>
+              <StudioIcon name={output.layerCards[layerIdx].icon} />
+            </div>
             <div>
-              <div style={{ fontSize: 11, fontWeight: 800, color: "#10B981", letterSpacing: "0.08em" }}>
-                OPTIONAL BONUS PIPE
+              <div style={{ fontSize: Math.round(19 * scale), fontWeight: 900, color: "#FFFFFF", marginBottom: 4 }}>
+                {output.layerCards[layerIdx].title}
               </div>
-              <div style={{ fontSize: fs.q, fontWeight: 800 }}>Suno Connection Hook</div>
-            </div>
-
-            <div
-              style={{
-                flex: 1,
-                minHeight: 0,
-                ...cardStyle(false),
-                borderRadius: 12,
-                padding: 16,
-                display: "flex",
-                flexDirection: "column",
-                justifyContent: "center",
-                gap: 12,
-              }}
-            >
-              <div style={{ fontSize: 13.5, color: "#9BA7B8", lineHeight: 1.45 }}>
-                Copy-paste always works by default. Only fill this in if you run a Suno MCP or webhook bridge. Leave
-                blank to hide the Send button completely.
+              <div style={{ fontSize: Math.round(13.5 * scale), color: "#A9BAC6", marginBottom: 6 }}>
+                {output.layerCards[layerIdx].subtitle}
               </div>
-              <label style={{ display: "flex", flexDirection: "column", gap: 5, fontSize: 12.5, fontWeight: 700, color: "#CBD5E1" }}>
-                Endpoint URL (stored locally)
-                <input
-                  type="url"
-                  value={endpointDraft}
-                  onChange={(e) => setEndpointDraft(e.target.value)}
-                  placeholder="https://your-suno-bridge.example/generate"
-                  style={{
-                    padding: "10px 12px",
-                    borderRadius: 10,
-                    border: "1px solid #334155",
-                    background: "#0F131A",
-                    color: "#F8FAFC",
-                    fontSize: 14,
-                  }}
-                />
-              </label>
-              <label style={{ display: "flex", flexDirection: "column", gap: 5, fontSize: 12.5, fontWeight: 700, color: "#CBD5E1" }}>
-                Bearer Token (optional)
-                <input
-                  type="password"
-                  value={tokenDraft}
-                  onChange={(e) => setTokenDraft(e.target.value)}
-                  placeholder="Optional secret token"
-                  style={{
-                    padding: "10px 12px",
-                    borderRadius: 10,
-                    border: "1px solid #334155",
-                    background: "#0F131A",
-                    color: "#F8FAFC",
-                    fontSize: 14,
-                  }}
-                />
-              </label>
+              <div
+                style={{
+                  background: "#0B0D10",
+                  border: "1px solid #262E36",
+                  borderRadius: 8,
+                  padding: "7px 9px",
+                  fontSize: 12,
+                  color: "#CFE2EC",
+                  lineHeight: 1.35,
+                  maxHeight: 68,
+                  overflow: "hidden",
+                }}
+              >
+                {output.layerCards[layerIdx].text}
+              </div>
             </div>
-
-            <ControlRow
-              onOk={() => {
-                setState((p) => ({
-                  ...p,
-                  sunoConfig: { endpoint: endpointDraft.trim(), token: tokenDraft.trim() },
-                }));
-                setScreen("home");
-                showToast(endpointDraft.trim() ? "Suno hook saved." : "Suno hook cleared.");
-              }}
-              okLabel="SAVE"
-              rightSlot={
-                <button type="button" onClick={() => setScreen("home")} style={{ ...smallBtn, width: 84, height: 76, alignSelf: "center", flexShrink: 0, fontSize: 14 }}>
-                  Cancel
-                </button>
-              }
-            />
           </div>
         )}
-      </main>
+
+        {/* === SAVED SONGS LIBRARY SCREEN === */}
+        {screen === "songs" && (
+          <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 6 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+              <button
+                type="button"
+                style={{ ...PILL_BTN, padding: "4px 9px", fontSize: 12 }}
+                onClick={() => setScreen(Object.keys(state.picks).length ? "output" : "home")}
+              >
+                ← Back
+              </button>
+              <button
+                type="button"
+                style={{
+                  ...PILL_BTN,
+                  padding: "4px 10px",
+                  fontSize: 12,
+                  borderColor: favOnly ? "#F59E0B" : "#3B4048",
+                  color: favOnly ? "#FDE68A" : "#DCE3E8",
+                }}
+                onClick={() => { setFavOnly((f) => !f); setSongIdx(0); }}
+              >
+                {favOnly ? "★ Favourites Only" : `All Songs (${savedSongs.length})`}
+              </button>
+              <button
+                type="button"
+                style={{
+                  ...PILL_BTN,
+                  padding: "4px 9px",
+                  fontSize: 12,
+                  borderColor: state.syncConfig.enabled ? "#10B981" : "#3B4048",
+                }}
+                onClick={() => setShowSyncModal(true)}
+              >
+                Sync ({state.syncConfig.enabled ? "On" : "Off"})
+              </button>
+            </div>
+
+            {showSyncModal ? (
+              <div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "center", gap: 7 }}>
+                <div style={{ fontSize: 14, fontWeight: 900, color: "#9BF5EC" }}>
+                  Optional Cloud Sync (Off by default)
+                </div>
+                <div style={{ fontSize: 12, color: "#A9BAC6", lineHeight: 1.35 }}>
+                  Your songs already save free on this device. Only turn this on if you connect your own Supabase project.
+                </div>
+                <input
+                  value={syncUrlDraft}
+                  onChange={(e) => setSyncUrlDraft(e.target.value)}
+                  placeholder="Supabase Project URL"
+                  style={{ background: "#0B0D10", color: "#F8FAFC", border: "1px solid #334155", borderRadius: 7, padding: "6px 8px", fontSize: 12 }}
+                />
+                <input
+                  value={syncKeyDraft}
+                  onChange={(e) => setSyncKeyDraft(e.target.value)}
+                  placeholder="Supabase Anon Key"
+                  style={{ background: "#0B0D10", color: "#F8FAFC", border: "1px solid #334155", borderRadius: 7, padding: "6px 8px", fontSize: 12 }}
+                />
+                <input
+                  value={syncEmailDraft}
+                  onChange={(e) => setSyncEmailDraft(e.target.value)}
+                  placeholder="Your email for magic link"
+                  style={{ background: "#0B0D10", color: "#F8FAFC", border: "1px solid #334155", borderRadius: 7, padding: "6px 8px", fontSize: 12 }}
+                />
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button type="button" disabled={syncBusy} style={{ ...PILL_BTN, flex: 1, borderColor: "#10B981", color: "#6EE7B7" }} onClick={handleSendMagicLink}>
+                    Send Magic Link
+                  </button>
+                  {state.syncConfig.accessToken && (
+                    <button type="button" disabled={syncBusy} style={PILL_BTN} onClick={handleSyncNow}>
+                      Sync Now
+                    </button>
+                  )}
+                  <button type="button" style={PILL_BTN} onClick={() => setShowSyncModal(false)}>
+                    Close
+                  </button>
+                </div>
+              </div>
+            ) : currentSavedSong ? (
+              <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "space-around", textAlign: "center" }}>
+                <div style={{ width: "70%", maxWidth: 185, height: 112 }}>
+                  <StudioIcon name={currentSavedSong.snapshot.picks.genre || "home"} />
+                </div>
+                <div>
+                  <div style={{ fontSize: Math.round(20 * scale), fontWeight: 900, color: "#FFFFFF" }}>
+                    {currentSavedSong.title}
+                  </div>
+                  <div style={{ fontSize: 12.5, color: "#94A3B8", marginTop: 4 }}>
+                    {currentSavedSong.genreLabel} · {currentSavedSong.bpm} BPM · {currentSavedSong.musicalKey} ({safeSongIdx + 1}/{visibleSongs.length})
+                  </div>
+                </div>
+                <div style={{ display: "flex", gap: 7 }}>
+                  <button
+                    type="button"
+                    style={{
+                      ...PILL_BTN,
+                      borderColor: currentSavedSong.favourite ? "#F59E0B" : "#3B4048",
+                      color: currentSavedSong.favourite ? "#FDE68A" : "#DCE3E8",
+                    }}
+                    onClick={() => {
+                      setSavedSongs((list) =>
+                        list.map((s) => (s.id === currentSavedSong.id ? { ...s, favourite: !s.favourite } : s))
+                      );
+                    }}
+                  >
+                    {currentSavedSong.favourite ? "★ Favourite" : "☆ Favourite"}
+                  </button>
+                  <button
+                    type="button"
+                    style={{
+                      ...PILL_BTN,
+                      borderColor: delConfirmId === currentSavedSong.id ? "#EF4444" : "#3B4048",
+                      color: delConfirmId === currentSavedSong.id ? "#FCA5A5" : "#DCE3E8",
+                    }}
+                    onClick={() => {
+                      if (delConfirmId !== currentSavedSong.id) {
+                        setDelConfirmId(currentSavedSong.id);
+                        return;
+                      }
+                      setSavedSongs((list) => list.filter((s) => s.id !== currentSavedSong.id));
+                      setDelConfirmId(null);
+                      setSongIdx(0);
+                      showToast("Deleted song");
+                    }}
+                  >
+                    {delConfirmId === currentSavedSong.id ? "Tap again to Delete" : "Delete"}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", textAlign: "center", gap: 10 }}>
+                <div style={{ width: 150, height: 105 }}>
+                  <StudioIcon name="home" />
+                </div>
+                <div style={{ fontSize: 16, fontWeight: 800, color: "#CBD5E1" }}>No saved songs yet</div>
+                <div style={{ fontSize: 13, color: "#8899A6" }}>
+                  Finish a track and tap ☆ Save to keep it here on your device.
+                </div>
+              </div>
+            )}
+
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 7 }}>
+              <button
+                type="button"
+                style={PILL_BTN}
+                onClick={() => {
+                  exportBackupFile(state, savedSongs);
+                  showToast("Backup file downloaded ✓");
+                }}
+              >
+                Save Backup
+              </button>
+              <button type="button" style={PILL_BTN} onClick={() => fileInputRef.current?.click()}>
+                Load Backup
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* === EDIT JUMP SCREEN === */}
+        {screen === "edit" && (
+          <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "space-around", textAlign: "center" }}>
+            <div style={{ fontSize: 14, fontWeight: 800, color: "#9BF5EC" }}>Jump to any track</div>
+            <div style={{ width: 200, height: 135 }}>
+              <StudioIcon name={editIdx === 8 ? "club-master" : "home"} />
+            </div>
+            <div>
+              <div style={{ fontSize: Math.round(22 * scale), fontWeight: 900, color: "#FFFFFF" }}>
+                {editIdx === 8 ? "Output Screen" : `Track ${editIdx + 1} · ${TRACK_LABELS[(editIdx + 1) as TrackNum].name}`}
+              </div>
+              <div style={{ fontSize: 13, color: "#94A3B8", marginTop: 4 }}>
+                {editIdx + 1} of 9 · Press OK to jump
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* === TWEAK SECTION SCREEN === */}
+        {screen === "tweak" && (
+          <div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "space-between", textAlign: "center", gap: 6 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <button
+                type="button"
+                style={{ ...PILL_BTN, padding: "4px 9px", fontSize: 12 }}
+                onClick={() => {
+                  if (tweakCustomEditing) setTweakCustomEditing(false);
+                  else if (tweakStage === "choice") setTweakStage("section");
+                  else setScreen("output");
+                }}
+              >
+                ← Back
+              </button>
+              <span style={{ fontSize: 13, fontWeight: 800, color: "#9BF5EC" }}>
+                {tweakStage === "section" ? "Pick Section to Tweak" : `Tweak: ${output.sections[tweakSecIdx]?.name}`}
+              </span>
+              <span style={{ width: 50 }} />
+            </div>
+
+            {tweakCustomEditing ? (
+              <div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "center", gap: 10 }}>
+                <textarea
+                  value={tweakCustomDraft}
+                  onChange={(e) => setTweakCustomDraft(e.target.value)}
+                  placeholder="Describe how to change this section..."
+                  rows={4}
+                  autoFocus
+                  style={{
+                    width: "100%",
+                    boxSizing: "border-box",
+                    background: "#0B0D10",
+                    color: "#F8FAFC",
+                    border: "1px solid #38BDF8",
+                    borderRadius: 10,
+                    padding: 10,
+                    fontSize: 15,
+                    resize: "none",
+                  }}
+                />
+                {micSupported && (
+                  <button
+                    type="button"
+                    style={PILL_BTN}
+                    onClick={() => startDictation((t) => setTweakCustomDraft((prev) => (prev ? prev + " " + t : t)))}
+                  >
+                    {listening ? "🎙 Listening…" : "🎙 Speak Tweak"}
+                  </button>
+                )}
+              </div>
+            ) : tweakStage === "section" ? (
+              <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "space-around" }}>
+                <div style={{ width: 185, height: 125 }}>
+                  <StudioIcon name="tweak" />
+                </div>
+                <div>
+                  <div style={{ fontSize: Math.round(21 * scale), fontWeight: 900, color: "#FFFFFF" }}>
+                    {output.sections[tweakSecIdx]?.name}
+                  </div>
+                  <div style={{ fontSize: 13, color: "#94A3B8", marginTop: 4 }}>
+                    {tweakSecIdx + 1} of {output.sections.length} · Press OK to tweak
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "space-around" }}>
+                <div style={{ width: 185, height: 125 }}>
+                  <StudioIcon name={TWEAK_CHOICES[tweakChoiceIdx]?.icon || "tweak"} />
+                </div>
+                <div>
+                  <div style={{ fontSize: Math.round(21 * scale), fontWeight: 900, color: "#FFFFFF" }}>
+                    {TWEAK_CHOICES[tweakChoiceIdx]?.label}
+                  </div>
+                  <div style={{ fontSize: 13.5, color: "#A9BAC6", marginTop: 4 }}>
+                    {TWEAK_CHOICES[tweakChoiceIdx]?.desc}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* BOTTOM ‹ OK › STUDIO CONTROL DECK */}
+      <div style={{ flexShrink: 0 }}>
+        {screen === "home" && (
+          <ControlRow
+            onLeft={savedSongs.length > 0 ? () => setScreen("songs") : undefined}
+            onOk={() => { setScreen("wizard"); goToStep(safeStepIdx); }}
+            okLabel={Object.keys(state.picks).length > 0 ? "GO" : "OK"}
+            onRight={() => { setScreen("wizard"); goToStep(safeStepIdx); }}
+          />
+        )}
+
+        {screen === "wizard" && (
+          <ControlRow
+            onLeft={
+              customEditing || lyricsEditing
+                ? undefined
+                : () => {
+                    if (wildPreview) { setWildPreview(null); return; }
+                    setChoiceIdx((i) => (i - 1 + currentChoices.length) % currentChoices.length);
+                  }
+            }
+            onOk={handleWizardOk}
+            okLabel="OK"
+            tint={wildPreview ? "violet" : currentChoice?.id === DONE_MOVE_ON.id ? "green" : "red"}
+            onRight={
+              customEditing || lyricsEditing
+                ? undefined
+                : () => {
+                    if (wildPreview) { setWildPreview(null); return; }
+                    setChoiceIdx((i) => (i + 1) % currentChoices.length);
+                  }
+            }
+          />
+        )}
+
+        {screen === "output" && (
+          <ControlRow
+            onLeft={() => {
+              const tabs: OutputTab[] = [
+                "style",
+                "lyrics",
+                ...(!state.miniMode ? (["exclude"] as OutputTab[]) : []),
+                "title",
+                ...(output.trickSummary.length ? (["tricks"] as OutputTab[]) : []),
+                "suno",
+              ];
+              const i = tabs.indexOf(outTab);
+              setOutTab(tabs[(i - 1 + tabs.length) % tabs.length]);
+            }}
+            onOk={handleCopyNext}
+            okLabel="COPY"
+            onRight={() => {
+              const tabs: OutputTab[] = [
+                "style",
+                "lyrics",
+                ...(!state.miniMode ? (["exclude"] as OutputTab[]) : []),
+                "title",
+                ...(output.trickSummary.length ? (["tricks"] as OutputTab[]) : []),
+                "suno",
+              ];
+              const i = tabs.indexOf(outTab);
+              setOutTab(tabs[(i + 1) % tabs.length]);
+            }}
+          />
+        )}
+
+        {screen === "layers" && output.layerCards[layerIdx] && (
+          <ControlRow
+            onLeft={() => setLayerIdx((i) => (i - 1 + output.layerCards.length) % output.layerCards.length)}
+            onOk={() => {
+              const card = output.layerCards[layerIdx];
+              copyText(card.text, card.title, card.id);
+              setCopiedLayers((prev) => ({ ...prev, [card.id]: true }));
+            }}
+            okLabel={copiedLayers[output.layerCards[layerIdx].id] ? "✓" : "COPY"}
+            tint={copiedLayers[output.layerCards[layerIdx].id] ? "green" : "red"}
+            onRight={() => setLayerIdx((i) => (i + 1) % output.layerCards.length)}
+          />
+        )}
+
+        {screen === "songs" && (
+          <ControlRow
+            onLeft={visibleSongs.length > 1 ? () => setSongIdx((i) => (i - 1 + visibleSongs.length) % visibleSongs.length) : undefined}
+            onOk={() => {
+              if (currentSavedSong) loadSongFromLibrary(currentSavedSong);
+              else setScreen("home");
+            }}
+            okLabel="OK"
+            onRight={visibleSongs.length > 1 ? () => setSongIdx((i) => (i + 1) % visibleSongs.length) : undefined}
+          />
+        )}
+
+        {screen === "edit" && (
+          <ControlRow
+            onLeft={() => setEditIdx((i) => (i - 1 + 9) % 9)}
+            onOk={() => {
+              if (editIdx === 8) { setScreen("output"); return; }
+              const targetTrack = (editIdx + 1) as TrackNum;
+              const idx = activeSteps.findIndex((s) => s.track === targetTrack);
+              setScreen("wizard");
+              goToStep(idx >= 0 ? idx : 0);
+            }}
+            okLabel="OK"
+            onRight={() => setEditIdx((i) => (i + 1) % 9)}
+          />
+        )}
+
+        {screen === "tweak" && (
+          <ControlRow
+            onLeft={
+              tweakCustomEditing
+                ? undefined
+                : () => {
+                    if (tweakStage === "section") {
+                      setTweakSecIdx((i) => (i - 1 + output.sections.length) % output.sections.length);
+                    } else {
+                      setTweakChoiceIdx((i) => (i - 1 + TWEAK_CHOICES.length) % TWEAK_CHOICES.length);
+                    }
+                  }
+            }
+            onOk={() => {
+              const sec = output.sections[tweakSecIdx];
+              if (!sec) return;
+              if (tweakCustomEditing) {
+                const txt = tweakCustomDraft.trim();
+                if (!txt) return;
+                const newTw: SectionTweak = {
+                  sectionIndex: tweakSecIdx,
+                  sectionName: sec.name,
+                  tweakId: "custom",
+                  tweakLabel: "Custom",
+                  customText: txt,
+                };
+                setState((s) => ({
+                  ...s,
+                  tweaks: [...s.tweaks.filter((x) => x.sectionIndex !== tweakSecIdx), newTw],
+                }));
+                setTweakCustomEditing(false);
+                setTweakCustomDraft("");
+                setScreen("output");
+                showToast(`Tweaked ${sec.name} ✓`);
+                return;
+              }
+              if (tweakStage === "section") {
+                setTweakChoiceIdx(0);
+                setTweakStage("choice");
+                return;
+              }
+              const tw = TWEAK_CHOICES[tweakChoiceIdx];
+              if (!tw) return;
+              if (tw.id === "custom") {
+                const prev = state.tweaks.find((x) => x.sectionIndex === tweakSecIdx)?.customText || "";
+                setTweakCustomDraft(prev);
+                setTweakCustomEditing(true);
+                return;
+              }
+              const newTw: SectionTweak = {
+                sectionIndex: tweakSecIdx,
+                sectionName: sec.name,
+                tweakId: tw.id,
+                tweakLabel: tw.label,
+              };
+              setState((s) => ({
+                ...s,
+                tweaks: [...s.tweaks.filter((x) => x.sectionIndex !== tweakSecIdx), newTw],
+              }));
+              setScreen("output");
+              showToast(`Tweaked ${sec.name}: ${tw.label} ✓`);
+            }}
+            okLabel="OK"
+            onRight={
+              tweakCustomEditing
+                ? undefined
+                : () => {
+                    if (tweakStage === "section") {
+                      setTweakSecIdx((i) => (i + 1) % output.sections.length);
+                    } else {
+                      setTweakChoiceIdx((i) => (i + 1) % TWEAK_CHOICES.length);
+                    }
+                  }
+            }
+          />
+        )}
+      </div>
+
+      {/* TOAST BANNER */}
+      {toast && (
+        <div
+          style={{
+            position: "absolute",
+            left: "50%",
+            bottom: 98,
+            transform: "translateX(-50%)",
+            background: "#0B2922",
+            border: "1px solid #10B981",
+            color: "#D1FAE5",
+            padding: "7px 14px",
+            borderRadius: 20,
+            fontSize: 13,
+            fontWeight: 800,
+            whiteSpace: "nowrap",
+            boxShadow: "0 6px 20px rgba(0,0,0,0.7)",
+            zIndex: 50,
+            pointerEvents: "none",
+          }}
+        >
+          {toast}
+        </div>
+      )}
     </div>
   );
 }

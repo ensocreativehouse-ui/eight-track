@@ -508,15 +508,21 @@ function wildKeyFor(label: string): string {
 interface ArtProps {
   /** choice id, icon name, or "wild" */
   name: string;
+  /** fallback icon name when choice id has no custom scene yet */
+  fallback?: string;
   /** wildcard label, used to pick a literal picture */
   wildLabel?: string;
   color?: string;
 }
 
-export const StudioIcon: React.FC<ArtProps> = ({ name, wildLabel }) => {
+export const StudioIcon: React.FC<ArtProps> = ({ name, fallback, wildLabel }) => {
   let key = name;
   if (name === "wild" && wildLabel) key = wildKeyFor(wildLabel);
-  const scene = SCENES[key] || SCENES[FALLBACK[key]] || SCENES.custom;
+  const scene =
+    SCENES[key] ||
+    SCENES[FALLBACK[key]] ||
+    (fallback ? SCENES[fallback] || SCENES[FALLBACK[fallback]] : undefined) ||
+    SCENES.custom;
   const vb = VIEWBOX[key] || "0 0 240 180";
   return (
     <svg viewBox={vb} aria-hidden="true" preserveAspectRatio="xMidYMid meet" style={{ display: "block", width: "100%", height: "100%" }}>
@@ -557,4 +563,5 @@ const FALLBACK: Record<string, string> = {
   pocket: "tight-pocket", inst: "instrumental", rap: "male-rap", duet: "duet-contrast", arc: "classic-song",
   vortex: "mono-vortex", sweep: "filter-reverb", pan: "hard-panned", glitch: "glitch-risers", gap: "one-beat-gap",
   tape: "warm-tape",
+  vu: "club-master", master: "club-master", edit: "custom",
 };

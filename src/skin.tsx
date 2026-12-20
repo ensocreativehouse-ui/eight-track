@@ -97,18 +97,20 @@ export const VuMeter: React.FC<{ level?: number; flip?: boolean }> = ({ level = 
 };
 
 /** Big round glowing red record-style OK button with OK label underneath. */
-export const RedOk: React.FC<{ onClick: () => void; label?: string; ariaLabel?: string; tint?: "red" | "violet" }> = ({
+export const RedOk: React.FC<{ onClick: () => void; label?: string; ariaLabel?: string; tint?: "red" | "violet" | "green" }> = ({
   onClick,
   label = "OK",
   ariaLabel,
   tint = "red",
 }) => {
   const core =
-    tint === "violet"
+    tint === "green"
+      ? "radial-gradient(circle at 38% 32%, #A7F3D0 0%, #34D399 22%, #059669 55%, #064E3B 100%)"
+      : tint === "violet"
       ? "radial-gradient(circle at 38% 32%, #E9D5FF 0%, #B47CFF 22%, #8B3FE0 55%, #4C1D95 100%)"
       : "radial-gradient(circle at 38% 32%, #FFB3A8 0%, #FF4A3D 22%, #E01212 55%, #7A0606 100%)";
-  const glow = tint === "violet" ? "rgba(168,85,247,0.55)" : "rgba(255,40,30,0.55)";
-  const ring = tint === "violet" ? "#5B2A9E" : "#8E1410";
+  const glow = tint === "green" ? "rgba(16,185,129,0.65)" : tint === "violet" ? "rgba(168,85,247,0.55)" : "rgba(255,40,30,0.55)";
+  const ring = tint === "green" ? "#047857" : tint === "violet" ? "#5B2A9E" : "#8E1410";
   return (
     <button
       type="button"
@@ -201,7 +203,7 @@ export const ControlRow: React.FC<{
   onRight?: () => void;
   onOk: () => void;
   okLabel?: string;
-  tint?: "red" | "violet";
+  tint?: "red" | "violet" | "green" | "green";
   rightSlot?: React.ReactNode;
 }> = ({ onLeft, onRight, onOk, okLabel = "OK", tint = "red", rightSlot }) => (
   <div style={{ display: "flex", gap: 12, alignItems: "stretch", height: 98, flexShrink: 0, padding: "0 2px" }}>
