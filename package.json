@@ -1,0 +1,19 @@
+{
+  "name": "eight-track",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "build": "node_modules/.bin/esbuild src/main.tsx --bundle --minify --format=iife --jsx=automatic --define:process.env.NODE_ENV='\"production\"' --outfile=.bundle.js && python3 build_html.py",
+    "typecheck": "node_modules/.bin/tsc --noEmit"
+  },
+  "dependencies": {
+    "esbuild": "^0.23.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "typescript": "^5.7.2"
+  }
+}
