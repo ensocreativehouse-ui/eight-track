@@ -8,11 +8,23 @@ import {
   WILDCARDS,
 } from "./data";
 import { StudioIcon } from "./icons";
+import { ArrowButton, cardStyle, ControlRow, HeaderPlate, METAL_BG, panelStyle, Screws, VuMeter } from "./skin";
 import { buildOutput } from "./promptEngine";
 import { AppState, StepId, TextSize, TrackNum, TweakId, WildcardPick } from "./types";
 
 const STORAGE_KEY = "eight-track-state-v1";
-const APP_VERSION = "v1";
+const APP_VERSION = "v2";
+
+const TRACK_FULL_NAMES: Record<TrackNum, string> = {
+  1: "Genre & Vibe",
+  2: "Samples",
+  3: "Drums, Bass & Percussion",
+  4: "Melody & Hooks",
+  5: "Instruments & Performance",
+  6: "Vocals",
+  7: "Structure, Energy & Tricks",
+  8: "Mix, Master & Output",
+};
 
 const DEFAULT_STATE: AppState = {
   picks: {},
@@ -377,110 +389,158 @@ export default function App() {
   // Shared styles
   const topBtn = (active = false, danger = false): React.CSSProperties => ({
     flex: 1,
-    height: 36,
-    borderRadius: 8,
-    border: "1px solid " + (danger ? "#7F1D1D" : active ? "#38BDF8" : "#2B3342"),
-    background: danger ? "#2A1518" : active ? "#162A3A" : "#1C212A",
-    color: danger ? "#FCA5A5" : active ? "#7DD3FC" : "#CBD5E1",
-    fontSize: 13,
+    height: 38,
+    borderRadius: 9,
+    border: "1px solid " + (active ? "#7DD3FC" : "#4A4E55"),
+    background: danger
+      ? "linear-gradient(180deg, #3A2A2C 0%, #26191B 100%)"
+      : active
+      ? "linear-gradient(180deg, #23404F 0%, #162A36 100%)"
+      : "linear-gradient(180deg, #34373D 0%, #232529 55%, #1B1D20 100%)",
+    boxShadow: "inset 0 1px 0 rgba(255,255,255,0.10), inset 0 -2px 0 rgba(0,0,0,0.45), 0 2px 4px rgba(0,0,0,0.45)",
+    color: danger ? "#FCA5A5" : active ? "#BAE6FD" : "#E5E7EB",
+    fontSize: 15,
     fontWeight: 700,
-    letterSpacing: "0.03em",
+    letterSpacing: "0.02em",
     cursor: "pointer",
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
   });
 
-  const navArrowBtn: React.CSSProperties = {
-    width: 72,
+  const smallBtn: React.CSSProperties = {
     height: 60,
     borderRadius: 14,
-    border: "1px solid #334155",
-    background: "#1C212A",
-    color: "#F1F5F9",
-    fontSize: 30,
-    fontWeight: 700,
+    border: "1px solid #4A4E55",
+    background: "linear-gradient(180deg, #34373D 0%, #232529 55%, #1A1C1F 100%)",
+    boxShadow: "inset 0 1px 0 rgba(255,255,255,0.12), inset 0 -3px 0 rgba(0,0,0,0.5), 0 4px 8px rgba(0,0,0,0.55)",
+    color: "#F1F3F5",
+    fontSize: 16,
+    fontWeight: 800,
     cursor: "pointer",
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-    flexShrink: 0,
   };
 
-  const okBtn = (accent = "#10B981", darkText = true): React.CSSProperties => ({
-    flex: 1,
-    height: 60,
-    borderRadius: 14,
-    border: "1px solid " + accent,
-    background: accent,
-    color: darkText ? "#0B1117" : "#F8FAFC",
-    fontSize: 20,
-    fontWeight: 800,
-    letterSpacing: "0.04em",
-    cursor: "pointer",
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 8,
-  });
+  const anyPicksEarly = Object.keys(state.picks).length > 0 || Object.keys(state.wildcards).length > 0;
+
+  const stripTrack: TrackNum | null =
+    screen === "step" && currentStep
+      ? currentStep.track
+      : screen === "output" || screen === "tweakSection" || screen === "tweakChoice"
+      ? 8
+      : null;
+
+  const stripCaption = (() => {
+    if (screen === "step" && currentStep) return "Track " + currentStep.track + ": " + TRACK_FULL_NAMES[currentStep.track];
+    if (screen === "output") return "Track 8: Mix, Master & Output";
+    if (screen === "tweakSection" || screen === "tweakChoice") return "Track 8: Mix, Master & Output · Tweak a section";
+    if (screen === "edit") return "Edit: jump to any track";
+    if (screen === "init") return "Init: clear the desk";
+    if (anyPicksEarly) return completedTracks.size + " of 8 tracks done";
+    return "8 tracks, in order";
+  })();
 
   const renderEightChannelStrip = () => (
-    <div
-      aria-label="8-channel track progress"
-      style={{
-        display: "grid",
-        gridTemplateColumns: "repeat(8, 1fr)",
-        gap: 4,
-        padding: "6px 10px",
-        background: "#101318",
-        borderBottom: "1px solid #232A36",
-        flexShrink: 0,
-      }}
-    >
-      {([1, 2, 3, 4, 5, 6, 7, 8] as TrackNum[]).map((t) => {
-        const isDone = completedTracks.has(t);
-        const isActive = activeTrack === t;
-        const ledColor = isActive ? "#F59E0B" : isDone ? "#10B981" : "#2D3748";
-        return (
-          <button
-            key={t}
-            type="button"
-            onClick={() => openTrack(t)}
-            title={"Track " + t + ": " + TRACK_LABELS[t].name}
-            style={{
-              background: isActive ? "#1E2530" : "#151921",
-              border: "1px solid " + (isActive ? "#F59E0B" : isDone ? "#14532D" : "#232A36"),
-              borderRadius: 6,
-              padding: "4px 2px",
-              display: "flex",
-              flexDirection: "column",
-              alignItems: "center",
-              gap: 3,
-              cursor: "pointer",
-            }}
-          >
-            <span
+    <div style={{ flexShrink: 0, padding: "8px 10px 4px" }}>
+      <div
+        aria-label="8-channel track progress"
+        style={{ ...panelStyle, display: "grid", gridTemplateColumns: "repeat(8, 1fr)", padding: "6px 6px 6px" }}
+      >
+        <Screws inset={3} />
+        {([1, 2, 3, 4, 5, 6, 7, 8] as TrackNum[]).map((t) => {
+          const isDone = completedTracks.has(t) && stripTrack !== t;
+          const isActive = stripTrack === t;
+          const lit = isActive || isDone;
+          const led = isActive ? "#FFB82E" : "#5BF07A";
+          const ledOff = "#1A1D20";
+          // fader position: done high, current mid-high, ahead low
+          const pos = isDone ? 22 : isActive ? 38 : completedTracks.has(t) ? 22 : 68;
+          return (
+            <button
+              key={t}
+              type="button"
+              onClick={() => openTrack(t)}
+              aria-label={"Track " + t + ": " + TRACK_FULL_NAMES[t]}
               style={{
-                width: 8,
-                height: 8,
-                borderRadius: "50%",
-                background: ledColor,
-                boxShadow: isActive || isDone ? "0 0 7px " + ledColor : "none",
-              }}
-            />
-            <span
-              style={{
-                fontSize: 9,
-                fontWeight: 700,
-                color: isActive ? "#FDE68A" : isDone ? "#6EE7B7" : "#64748B",
-                letterSpacing: "0.02em",
+                background: "transparent",
+                border: "none",
+                borderLeft: t > 1 ? "1px solid rgba(255,255,255,0.06)" : "none",
+                padding: "2px 0 0",
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                gap: 4,
+                cursor: "pointer",
               }}
             >
-              {t}·{TRACK_LABELS[t].short.slice(0, 3)}
-            </span>
-          </button>
-        );
-      })}
+              <span style={{ fontSize: 13, fontWeight: 800, color: isActive ? "#FFD27A" : isDone ? "#A7F3B8" : "#C9CDD3", lineHeight: 1 }}>{t}</span>
+              <span
+                style={{
+                  display: "flex",
+                  flexDirection: "column-reverse",
+                  gap: 2,
+                  padding: 3,
+                  borderRadius: 3,
+                  background: "#0B0C0E",
+                  border: "1px solid #2C2F34",
+                  boxShadow: isActive ? "0 0 8px rgba(255,184,46,0.45)" : isDone ? "0 0 8px rgba(91,240,122,0.35)" : "none",
+                }}
+              >
+                {[0, 1, 2, 3, 4].map((i) => {
+                  const on = lit && (isDone || i < 4);
+                  return (
+                    <span
+                      key={i}
+                      style={{
+                        width: 12,
+                        height: 4,
+                        borderRadius: 1,
+                        background: on ? led : ledOff,
+                        boxShadow: on ? "0 0 4px " + led : "inset 0 0 0 1px #23262A",
+                      }}
+                    />
+                  );
+                })}
+              </span>
+              <span style={{ position: "relative", width: "100%", height: 40 }}>
+                {[-1, 1].map((side) =>
+                  [0, 1, 2, 3, 4].map((k) => (
+                    <span
+                      key={side + "-" + k}
+                      style={{
+                        position: "absolute",
+                        left: side < 0 ? "calc(50% - 13px)" : "calc(50% + 8px)",
+                        top: 3 + k * 8,
+                        width: 5,
+                        height: 1,
+                        background: "#5A5F67",
+                      }}
+                    />
+                  ))
+                )}
+                <span style={{ position: "absolute", left: "calc(50% - 2px)", top: 0, bottom: 0, width: 4, borderRadius: 2, background: "#08090A", boxShadow: "inset 0 0 2px #000" }} />
+                <span
+                  style={{
+                    position: "absolute",
+                    left: "calc(50% - 11px)",
+                    top: pos + "%",
+                    width: 22,
+                    height: 12,
+                    borderRadius: 2,
+                    background: "linear-gradient(180deg, #4A4E55 0%, #2A2D32 45%, #1A1C1F 55%, #34373D 100%)",
+                    border: "1px solid #5A5F67",
+                    boxShadow: "0 2px 3px rgba(0,0,0,0.7)",
+                  }}
+                >
+                  <span style={{ position: "absolute", left: 2, right: 2, top: 5, height: 2, background: isActive ? "#FFB82E" : isDone ? "#A7F3B8" : "#D9DDE2" }} />
+                </span>
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      <div style={{ textAlign: "center", fontSize: 17, fontWeight: 700, color: "#ECEEF1", padding: "6px 4px 0", lineHeight: 1.2 }}>
+        {stripCaption}
+      </div>
     </div>
   );
 
@@ -500,17 +560,17 @@ export default function App() {
         })
         .filter(Boolean);
       const icons: Record<TrackNum, string> = {
-        1: "boombox",
-        2: "phone",
-        3: "drums",
-        4: "hook",
-        5: "guitar",
-        6: "mic",
-        7: "vortex",
-        8: "vu",
+        1: "home",
+        2: "phone-rec",
+        3: "dutch-minimal-clash",
+        4: "hook-motif",
+        5: "supersaw-acid",
+        6: "deep-male",
+        7: "mono-vortex",
+        8: "club-master",
       };
       return {
-        label: "Track " + t + " · " + TRACK_LABELS[t].name,
+        label: "Track " + t + ": " + TRACK_FULL_NAMES[t],
         desc: pickedNames.length > 0 ? pickedNames.join(" + ") : "Not set yet — tap OK to pick.",
         icon: icons[t],
         accent: completedTracks.has(t) ? "#10B981" : "#38BDF8",
@@ -520,7 +580,7 @@ export default function App() {
     items.push({
       label: "Output Desk",
       desc: "View and copy Style, Lyrics, Exclude & Layer Pack.",
-      icon: "master",
+      icon: "output",
       accent: "#F59E0B",
       action: () => setScreen("output"),
     });
@@ -545,7 +605,7 @@ export default function App() {
         width: "100%",
         maxWidth: 480,
         margin: "0 auto",
-        background: "#14171C",
+        background: METAL_BG,
         color: "#F1F5F9",
         display: "flex",
         flexDirection: "column",
@@ -555,14 +615,15 @@ export default function App() {
         borderRight: "1px solid #1E242F",
       }}
     >
+      {/* EIGHT TRACK header plate */}
+      <HeaderPlate version={APP_VERSION} />
+
       {/* Top Rack Control Bar */}
       <header
         style={{
           display: "flex",
           gap: 6,
-          padding: "8px 10px 6px",
-          background: "#181C24",
-          borderBottom: "1px solid #232A36",
+          padding: "8px 10px 0",
           flexShrink: 0,
         }}
       >
@@ -601,7 +662,7 @@ export default function App() {
           role="status"
           style={{
             position: "absolute",
-            bottom: 82,
+            top: 12,
             left: 16,
             right: 16,
             zIndex: 30,
@@ -627,45 +688,19 @@ export default function App() {
           minHeight: 0,
           display: "flex",
           flexDirection: "column",
-          padding: "10px 12px 8px",
+          padding: "6px 10px 6px",
           overflow: "hidden",
         }}
       >
         {/* HOME SCREEN */}
         {screen === "home" && (
           <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 10, minHeight: 0 }}>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-              <div>
-                <div style={{ fontSize: 11, fontWeight: 800, color: "#38BDF8", letterSpacing: "0.12em" }}>
-                  STUDIO PROMPT DESK · SUNO 6.1
-                </div>
-                <h1 style={{ margin: "2px 0 0", fontSize: 24, fontWeight: 800, letterSpacing: "0.02em" }}>
-                  EIGHT TRACK
-                </h1>
-              </div>
-              <span
-                style={{
-                  background: "#1C212A",
-                  border: "1px solid #334155",
-                  color: "#94A3B8",
-                  borderRadius: 999,
-                  padding: "4px 10px",
-                  fontSize: 12,
-                  fontWeight: 800,
-                }}
-              >
-                {APP_VERSION}
-              </span>
-            </div>
-
             <div
               style={{
                 flex: 1,
                 minHeight: 0,
-                background: "#1A1F28",
-                border: "1px solid #2B3342",
-                borderRadius: 18,
-                padding: "18px 16px",
+                ...cardStyle(false),
+                padding: "14px 12px",
                 display: "flex",
                 flexDirection: "column",
                 alignItems: "center",
@@ -674,7 +709,7 @@ export default function App() {
                 gap: 12,
               }}
             >
-              <StudioIcon name="vu" color="#F59E0B" size={102} />
+              <div style={{ flex: "1 1 0", minHeight: 0, width: "100%", display: "flex", gap: 6 }}><VuMeter level={0.55} /><div style={{ flex: 1, minWidth: 0, minHeight: 0, display: "flex", alignItems: "center", justifyContent: "center" }}><div style={{ width: "100%", height: "100%" }}><StudioIcon name="home" /></div></div><VuMeter level={0.62} flip /></div>
               <div style={{ fontSize: fs.cardTitle, fontWeight: 800, color: "#F8FAFC" }}>
                 {anyPicks ? completedTracks.size + " of 8 tracks lit" : "Build a full track in 8 steps"}
               </div>
@@ -725,34 +760,21 @@ export default function App() {
               </div>
             </div>
 
-            <div style={{ display: "flex", gap: 10, paddingTop: 4, flexShrink: 0 }}>
-              <button
-                type="button"
-                onClick={() => openStep(0)}
-                style={okBtn("#10B981", true)}
-              >
-                OK · {anyPicks ? "CONTINUE" : "START"}
-              </button>
-              {anyPicks && (
-                <button
-                  type="button"
-                  onClick={() => setScreen("output")}
-                  style={{
-                    width: 112,
-                    height: 60,
-                    borderRadius: 14,
-                    border: "1px solid #38BDF8",
-                    background: "#132635",
-                    color: "#7DD3FC",
-                    fontSize: 15,
-                    fontWeight: 800,
-                    cursor: "pointer",
-                  }}
-                >
-                  OUTPUT ›
-                </button>
-              )}
-            </div>
+            <ControlRow
+              onOk={() => openStep(0)}
+              okLabel="OK"
+              rightSlot={
+                anyPicks ? (
+                  <button
+                    type="button"
+                    onClick={() => setScreen("output")}
+                    style={{ ...smallBtn, width: 84, height: 76, alignSelf: "center", flexShrink: 0, fontSize: 14 }}
+                  >
+                    Output
+                  </button>
+                ) : undefined
+              }
+            />
           </div>
         )}
 
@@ -787,9 +809,6 @@ export default function App() {
                   </button>
                 )}
                 <div style={{ minWidth: 0 }}>
-                  <div style={{ fontSize: 11, fontWeight: 800, color: "#F59E0B", letterSpacing: "0.08em" }}>
-                    TRACK {currentStep.track} · {currentStep.trackName.toUpperCase()}
-                  </div>
                   <div
                     style={{
                       fontSize: fs.q,
@@ -830,21 +849,21 @@ export default function App() {
               const isWild = Boolean(wildPreview);
               const accent = isWild ? "#A855F7" : ch?.accent || "#38BDF8";
               return (
+                <div key={animKey} style={{ flex: 1, minHeight: 0, display: "flex", gap: 6, animation: (slideDir === "r" ? "etInR" : "etInL") + " 160ms ease-out" }}>
+                <VuMeter level={isWild ? 0.85 : 0.5 + ((choiceIdx * 7) % 5) * 0.08} />
                 <div
-                  key={animKey}
                   style={{
                     flex: 1,
+                    minWidth: 0,
                     minHeight: 0,
-                    background: isWild ? "#1F162B" : "#1A1F28",
-                    border: "2px solid " + (isWild ? "#A855F7" : "#2D3646"),
-                    borderRadius: 18,
-                    padding: "16px 18px",
+                    ...cardStyle(isWild),
+                    padding: "30px 10px 12px",
                     display: "flex",
                     flexDirection: "column",
                     alignItems: "center",
                     justifyContent: "center",
                     textAlign: "center",
-                    gap: 12,
+                    gap: 6,
                     animation: (slideDir === "r" ? "etInR" : "etInL") + " 160ms ease-out",
                     position: "relative",
                   }}
@@ -867,11 +886,7 @@ export default function App() {
                     <span>{isWild ? "ROLL" : choiceIdx + 1 + " / " + currentChoices.length}</span>
                   </div>
 
-                  <StudioIcon
-                    name={isWild ? "wild" : ch.icon}
-                    color={accent}
-                    size={state.textSize === "lg" ? 90 : 104}
-                  />
+                  <div style={{ width: "100%", flex: "1 1 0", minHeight: 0, display: "flex", alignItems: "center", justifyContent: "center", padding: "0 2px" }}><div style={{ width: "112%", height: "116%", margin: "-4% -6%" }}><StudioIcon name={isWild ? "wild" : ch.id} wildLabel={isWild ? wildPreview!.label : undefined} /></div></div>
 
                   <div style={{ fontSize: fs.cardTitle, fontWeight: 800, color: "#F8FAFC", lineHeight: 1.2 }}>
                     {isWild ? wildPreview!.label : ch.label}
@@ -900,7 +915,7 @@ export default function App() {
                       />
                     </div>
                   ) : (
-                    <div style={{ fontSize: fs.desc, color: "#CBD5E1", lineHeight: 1.45, maxWidth: 310 }}>
+                    <div style={{ fontSize: fs.desc, color: "#DDE1E6", lineHeight: 1.35, maxWidth: 300 }}>
                       {isWild ? wildPreview!.desc : ch.desc}
                     </div>
                   )}
@@ -908,38 +923,31 @@ export default function App() {
                   {!isWild && ch.bpm && (
                     <div
                       style={{
-                        background: "#11161F",
-                        border: "1px solid #2B3342",
-                        color: "#7DD3FC",
+                        background: "#0B0D0F",
+                        border: "1px solid #3A3D43",
+                        color: "#7DEDE3",
                         borderRadius: 999,
-                        padding: "4px 12px",
-                        fontSize: 12.5,
+                        padding: "3px 12px",
+                        fontSize: 13,
                         fontWeight: 700,
                       }}
                     >
-                      Suggested: {ch.bpm} BPM · {ch.musicalKey}
+                      Suggested: {ch.bpm} BPM, {ch.musicalKey}
                     </div>
                   )}
+                </div>
+                <VuMeter level={isWild ? 0.8 : 0.62 - ((choiceIdx * 3) % 4) * 0.07} flip />
                 </div>
               );
             })()}
 
             {/* BOTTOM CONTROLS: ‹  OK  › */}
-            <div style={{ display: "flex", gap: 10, paddingTop: 4, flexShrink: 0 }}>
-              <button type="button" onClick={() => browseChoices(-1)} aria-label="Previous option" style={navArrowBtn}>
-                ‹
-              </button>
-              <button
-                type="button"
-                onClick={handleStepOk}
-                style={okBtn(wildPreview ? "#A855F7" : "#10B981", !wildPreview)}
-              >
-                OK
-              </button>
-              <button type="button" onClick={() => browseChoices(1)} aria-label="Next option" style={navArrowBtn}>
-                ›
-              </button>
-            </div>
+            <ControlRow
+              onLeft={() => browseChoices(-1)}
+              onRight={() => browseChoices(1)}
+              onOk={handleStepOk}
+              tint={wildPreview ? "violet" : "red"}
+            />
           </div>
         )}
 
@@ -961,10 +969,8 @@ export default function App() {
                   style={{
                     flex: 1,
                     minHeight: 0,
-                    background: "#1A1F28",
-                    border: "2px solid #2D3646",
-                    borderRadius: 18,
-                    padding: 18,
+                    ...cardStyle(false),
+                    padding: "28px 10px 14px",
                     display: "flex",
                     flexDirection: "column",
                     alignItems: "center",
@@ -977,7 +983,7 @@ export default function App() {
                   <div style={{ position: "absolute", top: 10, right: 14, fontSize: 12, fontWeight: 700, color: "#64748B" }}>
                     {editIdx + 1} / {editCards.length}
                   </div>
-                  <StudioIcon name={card.icon} color={card.accent} size={96} />
+                  <div style={{ width: "100%", flex: "1 1 0", minHeight: 0, height: "112%" }}><StudioIcon name={card.icon} /></div>
                   <div style={{ fontSize: fs.cardTitle, fontWeight: 800 }}>{card.label}</div>
                   <div style={{ fontSize: fs.desc, color: "#CBD5E1", maxWidth: 300, lineHeight: 1.4 }}>
                     {card.desc}
@@ -986,25 +992,11 @@ export default function App() {
               );
             })()}
 
-            <div style={{ display: "flex", gap: 10, paddingTop: 4, flexShrink: 0 }}>
-              <button
-                type="button"
-                onClick={() => setEditIdx((i) => (i - 1 + editCards.length) % editCards.length)}
-                style={navArrowBtn}
-              >
-                ‹
-              </button>
-              <button type="button" onClick={() => editCards[editIdx].action()} style={okBtn("#38BDF8", true)}>
-                OK
-              </button>
-              <button
-                type="button"
-                onClick={() => setEditIdx((i) => (i + 1) % editCards.length)}
-                style={navArrowBtn}
-              >
-                ›
-              </button>
-            </div>
+            <ControlRow
+              onLeft={() => setEditIdx((i) => (i - 1 + editCards.length) % editCards.length)}
+              onRight={() => setEditIdx((i) => (i + 1) % editCards.length)}
+              onOk={() => editCards[editIdx].action()}
+            />
           </div>
         )}
 
@@ -1015,10 +1007,9 @@ export default function App() {
               style={{
                 flex: 1,
                 minHeight: 0,
-                background: "#201519",
-                border: "2px solid #7F1D1D",
-                borderRadius: 18,
-                padding: 20,
+                ...cardStyle(false),
+                border: "1px solid #8E1410",
+                padding: "18px 14px",
                 display: "flex",
                 flexDirection: "column",
                 alignItems: "center",
@@ -1027,47 +1018,36 @@ export default function App() {
                 gap: 14,
               }}
             >
-              <StudioIcon name="warn" color="#EF4444" size={102} />
+              <div style={{ width: "100%", flex: "1 1 0", minHeight: 0, height: "112%" }}><StudioIcon name="warn" /></div>
               <div style={{ fontSize: fs.cardTitle, fontWeight: 800, color: "#FEE2E2" }}>Clear everything?</div>
               <div style={{ fontSize: fs.desc, color: "#FCA5A5", maxWidth: 300, lineHeight: 1.45 }}>
                 This resets all 8 tracks, wildcards and section tweaks back to a clean desk.
               </div>
             </div>
 
-            <div style={{ display: "flex", gap: 10, paddingTop: 4, flexShrink: 0 }}>
-              <button
-                type="button"
-                onClick={() => {
-                  setState((prev) => ({
-                    ...DEFAULT_STATE,
-                    textSize: prev.textSize,
-                    sunoConfig: prev.sunoConfig,
-                  }));
-                  setScreen("home");
-                  showToast("Desk cleared.");
-                }}
-                style={okBtn("#EF4444", false)}
-              >
-                OK · Yes, clear
-              </button>
-              <button
-                type="button"
-                onClick={() => setScreen("home")}
-                style={{
-                  flex: 1,
-                  height: 60,
-                  borderRadius: 14,
-                  border: "1px solid #334155",
-                  background: "#1C212A",
-                  color: "#F1F5F9",
-                  fontSize: 17,
-                  fontWeight: 800,
-                  cursor: "pointer",
-                }}
-              >
-                › No, keep it
-              </button>
-            </div>
+            <ControlRow
+              onOk={() => {
+                setState((prev) => ({
+                  ...DEFAULT_STATE,
+                  textSize: prev.textSize,
+                  sunoConfig: prev.sunoConfig,
+                }));
+                setScreen("home");
+                showToast("Desk cleared.");
+              }}
+              okLabel="YES, CLEAR"
+              rightSlot={
+                <button
+                  type="button"
+                  onClick={() => setScreen("home")}
+                  style={{ ...smallBtn, width: 84, height: 76, alignSelf: "center", flexShrink: 0, fontSize: 14, lineHeight: 1.2 }}
+                >
+                  No,
+                  <br />
+                  keep it
+                </button>
+              }
+            />
           </div>
         )}
 
@@ -1150,8 +1130,8 @@ export default function App() {
               style={{
                 flex: 1,
                 minHeight: 0,
-                background: "#0E1117",
-                border: "1px solid #2D3646",
+                background: "#0A0C0E",
+                border: "1px solid #3A3D43",
                 borderRadius: 14,
                 padding: "10px 12px",
                 display: "flex",
@@ -1265,35 +1245,18 @@ export default function App() {
             </div>
 
             {/* Bottom Controls: ‹  COPY  › */}
-            <div style={{ display: "flex", gap: 10, flexShrink: 0 }}>
-              <button
-                type="button"
-                onClick={() => {
-                  const idx = availableOutTabs.indexOf(outTab);
-                  setOutTab(availableOutTabs[(idx - 1 + availableOutTabs.length) % availableOutTabs.length]);
-                }}
-                style={navArrowBtn}
-              >
-                ‹
-              </button>
-              <button
-                type="button"
-                onClick={() => copyText(activeOutContent.text, activeOutContent.label)}
-                style={okBtn("#10B981", true)}
-              >
-                COPY {outTab.toUpperCase()}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const idx = availableOutTabs.indexOf(outTab);
-                  setOutTab(availableOutTabs[(idx + 1) % availableOutTabs.length]);
-                }}
-                style={navArrowBtn}
-              >
-                ›
-              </button>
-            </div>
+            <ControlRow
+              onLeft={() => {
+                const idx = availableOutTabs.indexOf(outTab);
+                setOutTab(availableOutTabs[(idx - 1 + availableOutTabs.length) % availableOutTabs.length]);
+              }}
+              onRight={() => {
+                const idx = availableOutTabs.indexOf(outTab);
+                setOutTab(availableOutTabs[(idx + 1) % availableOutTabs.length]);
+              }}
+              onOk={() => copyText(activeOutContent.text, activeOutContent.label)}
+              okLabel="COPY"
+            />
           </div>
         )}
 
@@ -1333,9 +1296,8 @@ export default function App() {
                   style={{
                     flex: 1,
                     minHeight: 0,
-                    background: "#1A1F28",
-                    border: "2px solid #3B2854",
-                    borderRadius: 18,
+                    ...cardStyle(true),
+                    borderRadius: 12,
                     padding: 18,
                     display: "flex",
                     flexDirection: "column",
@@ -1349,7 +1311,7 @@ export default function App() {
                   <div style={{ position: "absolute", top: 10, right: 14, fontSize: 12, fontWeight: 700, color: "#94A3B8" }}>
                     {tweakSecIdx + 1} / {output.sections.length}
                   </div>
-                  <StudioIcon name="sweep" color="#A855F7" size={96} />
+                  <div style={{ width: "100%", flex: "1 1 0", minHeight: 0, height: "112%" }}><StudioIcon name="tweak" /></div>
                   <div style={{ fontSize: fs.cardTitle, fontWeight: 800 }}>{sec.name}</div>
                   <div style={{ fontSize: fs.desc, color: "#CBD5E1", maxWidth: 300, lineHeight: 1.4 }}>
                     Current cue: {sec.cue}
@@ -1358,33 +1320,16 @@ export default function App() {
               );
             })()}
 
-            <div style={{ display: "flex", gap: 10, paddingTop: 4, flexShrink: 0 }}>
-              <button
-                type="button"
-                onClick={() => setTweakSecIdx((i) => (i - 1 + output.sections.length) % output.sections.length)}
-                style={navArrowBtn}
-              >
-                ‹
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setTweakChoiceIdx(0);
-                  setTweakCustomEditing(false);
-                  setScreen("tweakChoice");
-                }}
-                style={okBtn("#A855F7", false)}
-              >
-                OK
-              </button>
-              <button
-                type="button"
-                onClick={() => setTweakSecIdx((i) => (i + 1) % output.sections.length)}
-                style={navArrowBtn}
-              >
-                ›
-              </button>
-            </div>
+            <ControlRow
+              onLeft={() => setTweakSecIdx((i) => (i - 1 + output.sections.length) % output.sections.length)}
+              onRight={() => setTweakSecIdx((i) => (i + 1) % output.sections.length)}
+              onOk={() => {
+                setTweakChoiceIdx(0);
+                setTweakCustomEditing(false);
+                setScreen("tweakChoice");
+              }}
+              tint="violet"
+            />
           </div>
         )}
 
@@ -1424,9 +1369,8 @@ export default function App() {
                   style={{
                     flex: 1,
                     minHeight: 0,
-                    background: "#1A1F28",
-                    border: "2px solid #3B2854",
-                    borderRadius: 18,
+                    ...cardStyle(true),
+                    borderRadius: 12,
                     padding: 18,
                     display: "flex",
                     flexDirection: "column",
@@ -1440,7 +1384,7 @@ export default function App() {
                   <div style={{ position: "absolute", top: 10, right: 14, fontSize: 12, fontWeight: 700, color: "#94A3B8" }}>
                     {tweakChoiceIdx + 1} / {TWEAK_CHOICES.length}
                   </div>
-                  <StudioIcon name={tw.icon} color={tw.accent} size={96} />
+                  <div style={{ width: "100%", flex: "1 1 0", minHeight: 0, height: "112%" }}><StudioIcon name={{ darker: "dark-heavy", push: "aggressive-drive", brighter: "warm-uplifting", strip: "sparse-pulse", space: "filter-reverb", custom: "custom" }[tw.id] || "tweak"} /></div>
                   <div style={{ fontSize: fs.cardTitle, fontWeight: 800 }}>{tw.label}</div>
                   {tw.id === "custom" && tweakCustomEditing ? (
                     <input
@@ -1471,31 +1415,18 @@ export default function App() {
               );
             })()}
 
-            <div style={{ display: "flex", gap: 10, paddingTop: 4, flexShrink: 0 }}>
-              <button
-                type="button"
-                onClick={() => {
-                  setTweakCustomEditing(false);
-                  setTweakChoiceIdx((i) => (i - 1 + TWEAK_CHOICES.length) % TWEAK_CHOICES.length);
-                }}
-                style={navArrowBtn}
-              >
-                ‹
-              </button>
-              <button type="button" onClick={applyTweak} style={okBtn("#A855F7", false)}>
-                OK
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setTweakCustomEditing(false);
-                  setTweakChoiceIdx((i) => (i + 1) % TWEAK_CHOICES.length);
-                }}
-                style={navArrowBtn}
-              >
-                ›
-              </button>
-            </div>
+            <ControlRow
+              onLeft={() => {
+                setTweakCustomEditing(false);
+                setTweakChoiceIdx((i) => (i - 1 + TWEAK_CHOICES.length) % TWEAK_CHOICES.length);
+              }}
+              onRight={() => {
+                setTweakCustomEditing(false);
+                setTweakChoiceIdx((i) => (i + 1) % TWEAK_CHOICES.length);
+              }}
+              onOk={applyTweak}
+              tint="violet"
+            />
           </div>
         )}
 
@@ -1513,9 +1444,8 @@ export default function App() {
               style={{
                 flex: 1,
                 minHeight: 0,
-                background: "#1A1F28",
-                border: "1px solid #2D3646",
-                borderRadius: 16,
+                ...cardStyle(false),
+                borderRadius: 12,
                 padding: 16,
                 display: "flex",
                 flexDirection: "column",
@@ -1563,39 +1493,22 @@ export default function App() {
               </label>
             </div>
 
-            <div style={{ display: "flex", gap: 10, flexShrink: 0 }}>
-              <button
-                type="button"
-                onClick={() => {
-                  setState((p) => ({
-                    ...p,
-                    sunoConfig: { endpoint: endpointDraft.trim(), token: tokenDraft.trim() },
-                  }));
-                  setScreen("home");
-                  showToast(endpointDraft.trim() ? "Suno hook saved." : "Suno hook cleared.");
-                }}
-                style={okBtn("#10B981", true)}
-              >
-                OK · Save
-              </button>
-              <button
-                type="button"
-                onClick={() => setScreen("home")}
-                style={{
-                  width: 110,
-                  height: 60,
-                  borderRadius: 14,
-                  border: "1px solid #334155",
-                  background: "#1C212A",
-                  color: "#CBD5E1",
-                  fontSize: 16,
-                  fontWeight: 800,
-                  cursor: "pointer",
-                }}
-              >
-                Cancel
-              </button>
-            </div>
+            <ControlRow
+              onOk={() => {
+                setState((p) => ({
+                  ...p,
+                  sunoConfig: { endpoint: endpointDraft.trim(), token: tokenDraft.trim() },
+                }));
+                setScreen("home");
+                showToast(endpointDraft.trim() ? "Suno hook saved." : "Suno hook cleared.");
+              }}
+              okLabel="SAVE"
+              rightSlot={
+                <button type="button" onClick={() => setScreen("home")} style={{ ...smallBtn, width: 84, height: 76, alignSelf: "center", flexShrink: 0, fontSize: 14 }}>
+                  Cancel
+                </button>
+              }
+            />
           </div>
         )}
       </main>

@@ -4,7 +4,7 @@ import App from "./App";
 
 createRoot(document.getElementById("root")!).render(<App />);
 
-const APP_VER = "v1";
+const APP_VER = "v2";
 (window as any).__ET_VER = APP_VER;
 
 let reloadedNow = false;
