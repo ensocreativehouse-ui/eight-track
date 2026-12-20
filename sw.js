@@ -1,4 +1,4 @@
-const CACHE = "eight-track-v4";
+const CACHE = "eight-track-v5";
 const ASSETS = ["./", "./index.html", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png", "./apple-touch-icon.png", "./img/bassgtr.webp", "./img/boombox.webp", "./img/console.webp", "./img/drumkit.webp", "./img/drummachine.webp", "./img/duet.webp", "./img/guitar.webp", "./img/headphones.webp", "./img/horns.webp", "./img/metronome.webp", "./img/mic.webp", "./img/modular.webp", "./img/monitors.webp", "./img/pencil.webp", "./img/phone.webp", "./img/piano.webp", "./img/radio.webp", "./img/rhodes.webp", "./img/sampler.webp", "./img/strings.webp", "./img/subwoofer.webp", "./img/synth.webp", "./img/tex-paper.webp", "./img/tex-vinyl.webp", "./img/turntable.webp"];
 
 self.addEventListener("install", (e) => {

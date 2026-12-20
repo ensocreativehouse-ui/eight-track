@@ -1,14 +1,14 @@
 {
   "name": "Eight Track",
   "short_name": "Eight Track",
-  "description": "Hip hop day and night track-builder and Suno prompt desk. Works offline.",
+  "description": "Studio Black day and night track-builder and Suno prompt desk. Works offline.",
   "id": "./",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#F4E7C8",
-  "theme_color": "#F4E7C8",
+  "background_color": "#141312",
+  "theme_color": "#141312",
   "icons": [
     {
       "src": "icon-192.png",

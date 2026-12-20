@@ -44,7 +44,7 @@ import {
   WildcardPick,
 } from "./types";
 
-const APP_VERSION = "v4";
+const APP_VERSION = "v5";
 
 type Screen = "home" | "wizard" | "output" | "layers" | "songs" | "edit" | "tweak";
 type OutputTab = "style" | "lyrics" | "exclude" | "title" | "tricks" | "suno";
@@ -138,6 +138,7 @@ export default function App() {
 
   // Speech & mic state
   const [speaking, setSpeaking] = useState<boolean>(false);
+  const [menuOpen, setMenuOpen] = useState<boolean>(false);
   const [listening, setListening] = useState<boolean>(false);
   const [toast, setToast] = useState<string>("");
 
@@ -171,7 +172,7 @@ export default function App() {
   useEffect(() => {
     document.documentElement.setAttribute("data-mode", mode);
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", mode === "night" ? "#161413" : "#F4E7C8");
+    if (meta) meta.setAttribute("content", mode === "night" ? "#141312" : "#EFEBE3");
   }, [mode]);
 
   const toggleMode = () => {
@@ -836,7 +837,6 @@ export default function App() {
       }}
     >
       <style>{SKIN_CSS}</style>
-      <div className="et-stripes" aria-hidden="true" />
       <input
         ref={fileInputRef}
         type="file"
@@ -847,7 +847,7 @@ export default function App() {
 
       {/* TOP STUDIO HEADER PLATE + UTILITY ROW */}
       <div style={{ display: "flex", flexDirection: "column", gap: 5, flexShrink: 0 }}>
-        <HeaderPlate version={APP_VERSION} mode={mode} onToggleMode={toggleMode} />
+        <HeaderPlate version={APP_VERSION} mode={mode} onToggleMode={toggleMode} onMenu={() => setMenuOpen((o) => !o)} menuOpen={menuOpen} />
         <div className="et-tools">
           <button type="button" className={"et-tool" + (screen === "home" ? " on" : "")} style={TOP_BTN} onClick={() => { stopSpeaking(); setScreen("home"); }}>
             Home
@@ -882,16 +882,6 @@ export default function App() {
             title="Text size"
           >
             {SIZE_LABEL[state.textSize]}
-          </button>
-          <button
-            type="button"
-            aria-label="Read card aloud"
-            className={"et-tool" + (speaking ? " on" : "")}
-            style={TOP_BTN}
-            onClick={toggleSpeak}
-            title="Read aloud"
-          >
-            {speaking ? "⏹" : "🔊"}
           </button>
         </div>
       </div>
@@ -1824,6 +1814,38 @@ export default function App() {
           />
         )}
       </div>
+
+
+      {/* HAMBURGER MENU: read aloud lives here so the top row matches the 5-pill Studio Black layout */}
+      {menuOpen && (
+        <>
+          <div className="et-menu-back" onClick={() => setMenuOpen(false)} aria-hidden="true" />
+          <div className="et-menu" role="menu" aria-label="Menu">
+            <button
+              type="button"
+              role="menuitem"
+              className={speaking ? "on" : ""}
+              onClick={() => { setMenuOpen(false); toggleSpeak(); }}
+            >
+              <span aria-hidden="true">{speaking ? "⏹" : "🔊"}</span>
+              {speaking ? "Stop reading" : "Read aloud"}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => { setMenuOpen(false); toggleMode(); }}
+            >
+              <span aria-hidden="true">{mode === "day" ? "🌙" : "☀️"}</span>
+              {mode === "day" ? "Night look" : "Day look"}
+            </button>
+            <button type="button" role="menuitem" onClick={() => setMenuOpen(false)}>
+              <span aria-hidden="true">✕</span>
+              Close menu
+            </button>
+            <div className="et-menu-ver">Eight Track {APP_VERSION}</div>
+          </div>
+        </>
+      )}
 
       {/* TOAST BANNER */}
       {toast && (

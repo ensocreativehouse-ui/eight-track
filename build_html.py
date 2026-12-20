@@ -9,7 +9,7 @@ def b64(name):
 fonts = (
     "@font-face{font-family:'Atkinson Hyperlegible';font-style:normal;font-weight:400;font-display:swap;src:url(data:font/ttf;base64," + b64("atkinson-regular.ttf") + ") format('truetype')}"
     "@font-face{font-family:'Atkinson Hyperlegible';font-style:normal;font-weight:700;font-display:swap;src:url(data:font/ttf;base64," + b64("atkinson-bold.ttf") + ") format('truetype')}"
-    "@font-face{font-family:'Bungee';font-style:normal;font-weight:400;font-display:swap;src:url(data:font/ttf;base64," + b64("bungee.ttf") + ") format('truetype')}"
+    "@font-face{font-family:'Outfit';font-style:normal;font-weight:100 900;font-display:swap;src:url(data:font/ttf;base64," + b64("outfit.ttf") + ") format('truetype')}"
 )
 
 html = f"""<!doctype html>
@@ -18,8 +18,8 @@ html = f"""<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Eight Track</title>
-<meta name="theme-color" content="#F4E7C8">
-<meta name="description" content="Eight Track: hip hop day and night track-builder and Suno prompt desk. Works offline.">
+<meta name="theme-color" content="#141312">
+<meta name="description" content="Eight Track: Studio Black day and night track-builder and Suno prompt desk. Works offline.">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Eight Track">
@@ -40,8 +40,8 @@ html = f"""<!doctype html>
 <style>
 {fonts}
 html,body,#root{{height:100%;height:100dvh;margin:0;padding:0;overflow:hidden}}
-html,body{{background:#F4E7C8;color:#1B1714;overscroll-behavior:none;-webkit-text-size-adjust:100%;font-family:'Atkinson Hyperlegible',system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}}
-html[data-mode="night"],html[data-mode="night"] body{{background:#161413;color:#F6EFE3}}
+html,body{{background:#141312;color:#F1ECE3;overscroll-behavior:none;-webkit-text-size-adjust:100%;font-family:'Atkinson Hyperlegible',system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}}
+html[data-mode="day"],html[data-mode="day"] body{{background:#EFEBE3;color:#1E1B17}}
 *{{box-sizing:border-box;-webkit-tap-highlight-color:transparent}}
 #root{{padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}}
 @keyframes etInR{{from{{opacity:0;transform:translateX(14px)}}to{{opacity:1;transform:translateX(0)}}}}
