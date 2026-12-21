@@ -58,7 +58,7 @@ import {
   WildcardPick,
 } from "./types";
 
-const APP_VERSION = "v6";
+const APP_VERSION = "v7";
 
 type Screen = "home" | "wizard" | "output" | "layers" | "songs" | "edit" | "tweak" | "level";
 type OutputTab = "style" | "lyrics" | "exclude" | "title" | "tricks" | "suno";
@@ -576,7 +576,9 @@ export default function App() {
         return;
       }
       if (state.selectedTricks.some((t) => t.id === currentChoice.id)) {
-        showToast(`Already added: ${currentChoice.label}`);
+        // v7: OK on a trick that is already picked takes it off again (toggle)
+        setState((s) => ({ ...s, selectedTricks: s.selectedTricks.filter((t) => t.id !== currentChoice.id) }));
+        showToast(`Removed: ${currentChoice.label}`);
         return;
       }
       const item: ItemisedTrick = {
@@ -1282,7 +1284,7 @@ export default function App() {
                 <div className="et-count">
                   {wildPreview
                     ? "Wildcard · OK accepts · ‹ › cancels"
-                    : `${safeChoiceIdx + 1} of ${currentChoices.length}${currentStep.multiPick ? " · OK adds · Done is last" : ""}`}
+                    : `${safeChoiceIdx + 1} of ${currentChoices.length}${currentStep.multiPick ? " · OK picks or removes · Done is last" : ""}`}
                 </div>
               </div>
             )}
@@ -1479,7 +1481,7 @@ export default function App() {
                 ← Output
               </button>
               <span style={{ fontSize: 13, fontWeight: 800, color: "var(--text)" }}>
-                Layer Workflow · {layerIdx + 1} of {output.layerCards.length}
+                Layer Workflow · {layerIdx + 1 < output.layerCards.length ? `${layerIdx + 1} of ${output.layerCards.length - 1}` : "Final"}
               </span>
               <span style={{ width: 58 }} />
             </div>

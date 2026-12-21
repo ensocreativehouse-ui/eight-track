@@ -22,8 +22,8 @@ export const SOMETHING_ELSE: Choice = {
 
 export const DONE_MOVE_ON: Choice = {
   id: "done-tricks",
-  label: "Done, move on",
-  desc: "Lock in your tricks and place them on the track.",
+  label: "Done – go to 8",
+  desc: "Finished picking tricks. Press OK to continue.",
   icon: "master",
   accent: "#10B981",
   prompt: "",
@@ -298,7 +298,7 @@ export const STEPS: StepDef[] = [
   { id: "vocalDelivery", track: 6, trackName: "Vocals & Lyrics", question: "Vocal delivery?", hint: "Emotion, tone, pace and ad-libs.", choices: VOCAL_DELIVERY_CHOICES },
   { id: "lyricsInput", track: 6, trackName: "Vocals & Lyrics", question: "Got your own lyrics?", hint: "Paste, speak or skip to auto-build.", choices: LYRICS_INPUT_CHOICES },
   { id: "structure", track: 7, trackName: "Structure & Tricks", question: "Pick the song shape", hint: "Order of verses, drops & breaks.", choices: STRUCTURE_CHOICES },
-  { id: "tricks", track: 7, trackName: "Structure & Tricks", question: "Pick studio tricks (multi)", hint: "OK adds a trick. Done is last.", choices: TRICK_CHOICES, multiPick: true },
+  { id: "tricks", track: 7, trackName: "Structure & Tricks", question: "Pick studio tricks (multi)", hint: "OK picks or removes a trick. Done is last.", choices: TRICK_CHOICES, multiPick: true },
   { id: "trickPlacement", track: 7, trackName: "Structure & Tricks", question: "Where does this trick go?", hint: "Place each trick on a section.", choices: TRICK_PLACEMENTS },
   { id: "master", track: 8, trackName: "Mix, Master & Output", question: "Final mix & master", hint: "SnowFlake pro layer runs automatically.", choices: MASTER_CHOICES },
 ];
@@ -402,7 +402,13 @@ export function getChoicesForStep(stepId: StepId, genreId?: string): Choice[] {
     return list;
   }
   if (step.multiPick) {
-    return [...list, SOMETHING_ELSE, DONE_MOVE_ON];
+    // v7: repeat the Done card after every 4 tricks, and keep it last, so Done is never more than 4 taps away.
+    const out: Choice[] = [];
+    list.forEach((c, i) => {
+      out.push(c);
+      if ((i + 1) % 4 === 0 && i + 1 < list.length) out.push(DONE_MOVE_ON);
+    });
+    return [...out, SOMETHING_ELSE, DONE_MOVE_ON];
   }
   return [...list, SOMETHING_ELSE];
 }
