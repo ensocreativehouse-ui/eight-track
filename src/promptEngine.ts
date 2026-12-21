@@ -131,6 +131,20 @@ const PLACEMENT_FALLBACK: Record<string, string[]> = {
   throughout: ["throughout", "chorus"],
 };
 
+/** v6: say where a trick goes in plain words instead of a "(Before Drop 1)" suffix. */
+function placementPhrase(placement: string): string {
+  const map: Record<string, string> = {
+    "Before Drop 1": "before the first drop",
+    "Before Final Drop": "before the final drop",
+    "Into Chorus": "going into the chorus",
+    Breakdown: "in the breakdown",
+    Intro: "in the intro",
+    Outro: "in the outro",
+    Throughout: "throughout the track",
+  };
+  return map[placement] || (placement ? "in the " + placement.toLowerCase() : "");
+}
+
 function placementBucket(placement: string): string {
   const p = (placement || "").toLowerCase();
   if (p.includes("intro")) return "intro";
@@ -488,7 +502,7 @@ function buildLayerCards(state: AppState, bpmLabel: string, key: string, genrePr
   const vocalPrompt = getPromptPart("vocalType", VOCAL_TYPE_CHOICES, state) || "instrumental";
   const deliveryPrompt = getPromptPart("vocalDelivery", VOCAL_DELIVERY_CHOICES, state);
   const tricksText =
-    (state.selectedTricks || []).map((t) => `${t.label} (${t.placement})`).join(", ") ||
+    (state.selectedTricks || []).map((t) => `${t.label} ${placementPhrase(t.placement)}`).join(", ") ||
     "clean studio transitions";
 
   return [
@@ -586,7 +600,7 @@ export function buildOutput(state: AppState): BuiltOutput {
 
   const itemisedTricks = state.selectedTricks || [];
   const tricksPrompt = itemisedTricks.length
-    ? itemisedTricks.map((t) => `${t.prompt} (${t.placement})`).join(", ")
+    ? itemisedTricks.map((t) => `${t.prompt} ${placementPhrase(t.placement)}`).join(", ")
     : getPromptPart("tricks", TRICK_CHOICES, state);
 
   const trickSummary = itemisedTricks.map((t) => `${t.label} → ${t.placement}`);
@@ -645,9 +659,7 @@ export function buildOutput(state: AppState): BuiltOutput {
   let lyrics: string;
   if (userLyrics && !isInstrumental) {
     const headerLines: string[] = [];
-    if (trickSummary.length) {
-      headerLines.push(`[Studio Tricks: ${trickSummary.join(" | ")}]`);
-    }
+    // v6: pasted lyrics stay exactly as the user wrote them (no added [Studio Tricks: ...] line).
     const tweakLines = (state.tweaks || []).map((tw) => `[Tweak ${tw.sectionName}: ${tw.customText || tw.tweakLabel}]`);
     lyrics = trimToLimit([...headerLines, ...tweakLines, normalizeUserLyrics(userLyrics)].join("\n"), 5000);
   } else {

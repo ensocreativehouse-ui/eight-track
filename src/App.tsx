@@ -8,9 +8,23 @@ import {
   TRICK_PLACEMENTS,
   TWEAK_CHOICES,
   WILDCARDS,
+  TRICK_CHOICES,
 } from "./data";
 import { pictureFor } from "./pictures";
 import { buildOutput } from "./promptEngine";
+import {
+  infoFor,
+  InfoKey,
+  LEVEL_DESC,
+  LEVEL_NAME,
+  Level,
+  LEVELS,
+  levelChoice,
+  levelQuestion,
+  levelTrackName,
+  loadLevel,
+  saveLevel,
+} from "./levels";
 import {
   ControlRow,
   HeaderPlate,
@@ -44,9 +58,9 @@ import {
   WildcardPick,
 } from "./types";
 
-const APP_VERSION = "v5";
+const APP_VERSION = "v6";
 
-type Screen = "home" | "wizard" | "output" | "layers" | "songs" | "edit" | "tweak";
+type Screen = "home" | "wizard" | "output" | "layers" | "songs" | "edit" | "tweak" | "level";
 type OutputTab = "style" | "lyrics" | "exclude" | "title" | "tricks" | "suno";
 
 const TEXT_SCALES: Record<TextSize, number> = { sm: 0.92, md: 1, lg: 1.12 };
@@ -84,7 +98,7 @@ export default function App() {
   const [savedSongs, setSavedSongs] = useState<SavedSong[]>(() => loadLibrary());
 
   const [screen, setScreen] = useState<Screen>(() =>
-    Object.keys(loadAppState().picks || {}).length > 0 ? "wizard" : "home"
+    !loadLevel().chosen ? "level" : Object.keys(loadAppState().picks || {}).length > 0 ? "wizard" : "home"
   );
   const [stepIdx, setStepIdx] = useState<number>(0);
   const [choiceIdx, setChoiceIdx] = useState<number>(0);
@@ -139,6 +153,13 @@ export default function App() {
   // Speech & mic state
   const [speaking, setSpeaking] = useState<boolean>(false);
   const [menuOpen, setMenuOpen] = useState<boolean>(false);
+
+  // v6 level picker: asked once on first launch, remembered, changeable from the menu
+  const [levelPref] = useState(() => loadLevel());
+  const [level, setLevel] = useState<Level>(levelPref.level);
+  const [levelIdx, setLevelIdx] = useState<number>(() => LEVELS.indexOf(levelPref.level));
+  const [levelReturn, setLevelReturn] = useState<Screen>("home");
+  const [infoOpen, setInfoOpen] = useState<boolean>(false);
   const [listening, setListening] = useState<boolean>(false);
   const [toast, setToast] = useState<string>("");
 
@@ -150,6 +171,11 @@ export default function App() {
   const toastTimer = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const recognitionRef = useRef<any>(null);
+
+  useEffect(() => {
+    setInfoOpen(false);
+  }, [screen, stepIdx, placeIdx]);
+
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -226,7 +252,12 @@ export default function App() {
   const safeChoiceIdx = currentChoices.length
     ? ((choiceIdx % currentChoices.length) + currentChoices.length) % currentChoices.length
     : 0;
-  const currentChoice = currentChoices[safeChoiceIdx];
+  const currentChoiceRaw = currentChoices[safeChoiceIdx];
+  const currentChoice = currentChoiceRaw ? levelChoice(currentChoiceRaw, level) : currentChoiceRaw;
+  const shownTrick = (id: string, label: string) => {
+    const c = TRICK_CHOICES.find((x) => x.id === id);
+    return c ? levelChoice(c, level).label : label;
+  };
 
   const output = useMemo(() => buildOutput(state), [state]);
 
@@ -288,6 +319,10 @@ export default function App() {
       ? 8
       : currentStep?.track || 1;
 
+  const infoKey: InfoKey =
+    screen === "output" ? "output" : screen === "layers" ? "layers" : screen === "home" && state.miniMode ? "mini" : (String(activeTrackNum) as InfoKey);
+  const info = infoFor(infoKey, level);
+
   // Talking button (Read Aloud) & Mic Dictation
   const stopSpeaking = () => {
     if (canSpeak()) window.speechSynthesis.cancel();
@@ -305,9 +340,9 @@ export default function App() {
       if (currentStep.id === "trickPlacement") {
         const trick = state.selectedTricks[placeIdx];
         const target = TRICK_PLACEMENTS[safeChoiceIdx];
-        return `Where should ${trick?.label || "this trick"} go? ${target?.label || ""}. ${target?.desc || ""}`;
+        return `Where should ${trick ? shownTrick(trick.id, trick.label) : "this trick"} go? ${target ? levelChoice(target, level).label : ""}. ${target?.desc || ""}`;
       }
-      return `Track ${currentStep.track}, ${currentStep.trackName}. ${currentStep.question}. ${currentChoice?.label || ""}. ${currentChoice?.desc || ""}`;
+      return `Track ${currentStep.track}, ${levelTrackName(currentStep.track, level, currentStep.trackName)}. ${levelQuestion(currentStep, level)}. ${currentChoice?.label || ""}. ${currentChoice?.desc || ""}`;
     }
     if (screen === "output") {
       return `Your track ${output.title} is ready. Tap Open in Suno, or tap Copy next to step through Lyrics, Style, Exclude and Title.`;
@@ -323,7 +358,7 @@ export default function App() {
     if (screen === "edit") {
       if (editIdx === 8) return "Jump to Output screen.";
       const tn = (editIdx + 1) as TrackNum;
-      return `Jump to Track ${tn}, ${TRACK_LABELS[tn].name}.`;
+      return `Jump to Track ${tn}, ${levelTrackName(tn, level, TRACK_LABELS[tn].name)}.`;
     }
     if (screen === "tweak") {
       if (tweakStage === "section") {
@@ -546,7 +581,7 @@ export default function App() {
       }
       const item: ItemisedTrick = {
         id: currentChoice.id,
-        label: currentChoice.label,
+        label: currentChoiceRaw.label,
         prompt: currentChoice.prompt,
         placement: "Before Drop 1",
       };
@@ -817,6 +852,61 @@ export default function App() {
   const currentOutLimit =
     outTab === "style" || outTab === "exclude" ? 1000 : outTab === "lyrics" ? 5000 : outTab === "title" ? 80 : 0;
 
+  // v6: fit layer text to the space left under the picture, shrinking the picture first, then the text a little (no cut text, no scrolling)
+  useEffect(() => {
+    if (screen !== "layers") return;
+    const fit = () => {
+      const box = document.querySelector<HTMLElement>(".et-layertext");
+      const inner = document.querySelector<HTMLElement>(".et-layertext-in");
+      const pic = document.querySelector<HTMLElement>(".et-pic-layer");
+      if (!box || !inner) return;
+      const start = Math.round(16 * scale);
+      const floor = Math.round(12.5 * scale * 2) / 2;
+      if (pic) { pic.style.height = ""; pic.style.flex = ""; pic.style.display = ""; }
+      inner.style.lineHeight = "";
+      box.style.padding = "";
+      inner.style.fontSize = start + "px";
+      const body = box.parentElement as HTMLElement;
+      const room = () => {
+        const kids = Array.from(body.children).filter((k) => k !== box) as HTMLElement[];
+        const used = kids.reduce((a, k) => a + k.getBoundingClientRect().height + 6, 0);
+        return body.clientHeight - used - 18;
+      };
+      const fits = () => inner.getBoundingClientRect().height <= room();
+      // 1) give the text more room by making the picture smaller (down to 64px)
+      if (pic) {
+        let h = pic.getBoundingClientRect().height;
+        while (!fits() && h > 64) {
+          h = Math.max(64, h - 10);
+          pic.style.height = h + "px";
+          pic.style.flex = "0 0 auto";
+        }
+      }
+      // 2) then shrink the text a little, down to 12.5px
+      let size = start;
+      while (!fits() && size > 12.5) {
+        size -= 0.5;
+        inner.style.fontSize = size + "px";
+      }
+      // 3) still too long (small phones): hide the picture, then shrink to 11px at most
+      if (!fits() && pic) {
+        pic.style.display = "none";
+        size = start;
+        inner.style.fontSize = size + "px";
+        while (!fits() && size > 11) {
+          size -= 0.5;
+          inner.style.fontSize = size + "px";
+        }
+        // 4) last resort on very small screens: slightly tighter lines
+        if (!fits()) inner.style.lineHeight = "1.22";
+        if (!fits()) box.style.padding = "2px 8px";
+      }
+    };
+    const id = window.requestAnimationFrame(() => window.requestAnimationFrame(fit));
+    window.addEventListener("resize", fit);
+    return () => { window.cancelAnimationFrame(id); window.removeEventListener("resize", fit); };
+  }, [screen, layerIdx, output, scale, mode]);
+
   const isCurrentSavedFav = savedSongs.some((s) => s.title === output.title && s.favourite);
   const micSupported = Boolean(getSpeechRecognitionCtor());
 
@@ -895,7 +985,7 @@ export default function App() {
               key={num}
               type="button"
               className={"et-step" + (st === "current" ? " now" : st === "done" ? " done" : "")}
-              aria-label={"Track " + num + ", " + TRACK_LABELS[num].name}
+              aria-label={"Track " + num + ", " + levelTrackName(num, level, TRACK_LABELS[num].name)}
               aria-current={st === "current" ? "step" : undefined}
               onClick={() => {
                 const idx = activeSteps.findIndex((s) => s.track === num);
@@ -911,12 +1001,65 @@ export default function App() {
         })}
       </div>
       <div className="et-trackname">
-        <span>Track {activeTrackNum} · {TRACK_LABELS[activeTrackNum].name}</span>
-        <small>{APP_VERSION}{state.miniMode ? " · MINI" : ""}</small>
+        <span>Track {activeTrackNum} · {levelTrackName(activeTrackNum, level, TRACK_LABELS[activeTrackNum].name)}</span>
+        <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <small>{APP_VERSION}{state.miniMode ? " · MINI" : ""}</small>
+          {screen !== "level" && (
+            <button
+              type="button"
+              className={"et-info-btn" + (infoOpen ? " on" : "")}
+              aria-label={infoOpen ? "Close info" : "What does this do?"}
+              aria-expanded={infoOpen}
+              onClick={() => setInfoOpen((o) => !o)}
+            >
+              {infoOpen ? "✕" : "i"}
+            </button>
+          )}
+        </span>
       </div>
 
       {/* MAIN STATIC STUDIO CARD (ZERO SCROLLING) */}
       <div className="et-main">
+        {infoOpen && screen !== "level" && (
+          <div className="et-info" role="dialog" aria-label={info.title + " info"} onClick={() => setInfoOpen(false)}>
+            <div className="et-info-card">
+              <div className="et-info-title">{screen === "home" && !state.miniMode ? "Eight Track" : info.title}</div>
+              <div className="et-info-box">
+                <b>What it does</b>
+                <span>{screen === "home" && !state.miniMode ? "Build a song for Suno, one clear picture at a time. Use the arrows to look and OK to choose." : info.does}</span>
+              </div>
+              <div className="et-info-box">
+                <b>How it changes your music</b>
+                <span>{screen === "home" && !state.miniMode ? "Each step adds one part: sound, beat, tune, voice, shape and final polish." : info.changes}</span>
+              </div>
+              <div className="et-info-hint">Tap anywhere to close</div>
+            </div>
+          </div>
+        )}
+
+        {/* === LEVEL PICKER (first launch, or from the menu) === */}
+        {screen === "level" && (
+          <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "space-between", textAlign: "center", gap: 6, padding: "4px 4px" }}>
+            <div className="et-level-head">
+              <div className="et-level-title" style={{ fontSize: Math.round(30 * scale) }}>Choose your level</div>
+              <div className="et-level-sub" style={{ fontSize: Math.round(17 * scale) }}>How much music words?</div>
+            </div>
+            <div className="et-level-card">
+              <div className="et-level-name" style={{ fontSize: Math.round(34 * scale) }}>{LEVEL_NAME[LEVELS[levelIdx]]}</div>
+              <div className="et-level-desc" style={{ fontSize: Math.round(18 * scale) }}>{LEVEL_DESC[LEVELS[levelIdx]]}</div>
+            </div>
+            <div className="et-level-dots" aria-hidden="true">
+              {LEVELS.map((l, i) => (
+                <span key={l} className={i === levelIdx ? "on" : ""}>{LEVEL_NAME[l]}</span>
+              ))}
+            </div>
+            <div className="et-level-speed" style={{ fontSize: Math.round(16 * scale) }}>
+              <b>Speed setting:</b>{" "}
+              {LEVELS[levelIdx] === "beginner" ? "How fast the song feels" : LEVELS[levelIdx] === "medium" ? "Tempo (speed)" : "BPM 140, half-time"}
+            </div>
+            <div className="et-count">{levelIdx + 1} of {LEVELS.length}</div>
+          </div>
+        )}
 
         {/* === HOME SCREEN === */}
         {screen === "home" && (
@@ -974,7 +1117,7 @@ export default function App() {
                 <div className="et-q" style={{ fontSize: Math.round(23 * scale) }}>
                   {currentStep.id === "trickPlacement"
                     ? `Place Trick ${placeIdx + 1} of ${state.selectedTricks.length}`
-                    : currentStep.question}
+                    : levelQuestion(currentStep, level)}
                 </div>
               </div>
               {currentStep.id !== "lyricsInput" && currentStep.id !== "trickPlacement" ? (
@@ -1000,7 +1143,7 @@ export default function App() {
                     onClick={() => removeTrick(t.id)}
                     title="Tap to remove"
                   >
-                    <b style={idx === state.selectedTricks.length - 1 ? { background: "#A83326", color: "#FFF8E8" } : undefined}>{idx + 1}</b> {t.label.length > 26 ? t.label.slice(0, 25) + "…" : t.label} ×
+                    <b style={idx === state.selectedTricks.length - 1 ? { background: "#A83326", color: "#FFF8E8" } : undefined}>{idx + 1}</b> {shownTrick(t.id, t.label).length > 26 ? shownTrick(t.id, t.label).slice(0, 25) + "…" : shownTrick(t.id, t.label)} ×
                   </button>
                 ))}
               </div>
@@ -1011,7 +1154,7 @@ export default function App() {
                 className="et-place"
                 style={{ fontSize: Math.round(16 * scale) }}
               >
-                {state.selectedTricks[placeIdx].label}
+                {shownTrick(state.selectedTricks[placeIdx].id, state.selectedTricks[placeIdx].label)}
               </div>
             )}
 
@@ -1330,7 +1473,7 @@ export default function App() {
 
         {/* === LAYER WORKFLOW SCREEN === */}
         {screen === "layers" && output.layerCards[layerIdx] && (
-          <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", justifyContent: "space-between", textAlign: "center", gap: 6 }}>
+          <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", justifyContent: "flex-start", textAlign: "center", gap: 6 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
               <button type="button" className="et-btn" style={{ padding: "4px 9px", fontSize: 12 }} onClick={() => setScreen("output")}>
                 ← Output
@@ -1340,10 +1483,10 @@ export default function App() {
               </span>
               <span style={{ width: 58 }} />
             </div>
-            <div className="et-pic et-pic-sm">
-              <img className="et-pic-img" src={pictureFor(output.layerCards[layerIdx].icon)} alt="" />
+            <div className="et-pic et-pic-sm et-pic-layer">
+              <img className="et-pic-img" src={pictureFor("layers")} alt="" />
             </div>
-            <div>
+            <div className="et-layerbody">
               <div style={{ fontSize: Math.round(19 * scale), fontWeight: 900, color: "var(--text)", marginBottom: 4 }}>
                 {output.layerCards[layerIdx].title}
               </div>
@@ -1351,19 +1494,22 @@ export default function App() {
                 {output.layerCards[layerIdx].subtitle}
               </div>
               <div
+                className="et-layertext"
                 style={{
                   background: "var(--sticker)",
                   border: "2px solid var(--line)",
-                  borderRadius: 8,
-                  padding: "7px 9px",
-                  fontSize: 12,
+                  borderRadius: 12,
+                  padding: "8px 10px",
                   color: "var(--stickerText)",
-                  lineHeight: 1.35,
-                  maxHeight: 68,
+                  flex: "0 1 auto",
+                  minHeight: 0,
                   overflow: "hidden",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
                 }}
               >
-                {output.layerCards[layerIdx].text}
+                <span className="et-layertext-in" style={{ fontSize: Math.round(15 * scale), lineHeight: 1.4 }}>{output.layerCards[layerIdx].text}</span>
               </div>
             </div>
           </div>
@@ -1537,7 +1683,7 @@ export default function App() {
             </div>
             <div>
               <div style={{ fontSize: Math.round(22 * scale), fontWeight: 900, color: "var(--text)" }}>
-                {editIdx === 8 ? "Output Screen" : `Track ${editIdx + 1} · ${TRACK_LABELS[(editIdx + 1) as TrackNum].name}`}
+                {editIdx === 8 ? "Output Screen" : `Track ${editIdx + 1} · ${levelTrackName((editIdx + 1) as TrackNum, level, TRACK_LABELS[(editIdx + 1) as TrackNum].name)}`}
               </div>
               <div style={{ fontSize: 13, color: "var(--muted)", marginTop: 4 }}>
                 {editIdx + 1} of 9 · Press OK to jump
@@ -1632,6 +1778,21 @@ export default function App() {
 
       {/* BOTTOM ‹ OK › STUDIO CONTROL DECK */}
       <div style={{ flexShrink: 0 }}>
+        {screen === "level" && (
+          <ControlRow
+            onLeft={() => setLevelIdx((i) => (i - 1 + LEVELS.length) % LEVELS.length)}
+            onOk={() => {
+              const chosen = LEVELS[levelIdx];
+              setLevel(chosen);
+              saveLevel(chosen);
+              setScreen(levelReturn === "level" ? "home" : levelReturn);
+              showToast("Level: " + LEVEL_NAME[chosen]);
+            }}
+            okLabel="OK"
+            onRight={() => setLevelIdx((i) => (i + 1) % LEVELS.length)}
+          />
+        )}
+
         {screen === "home" && (
           <ControlRow
             onLeft={savedSongs.length > 0 ? () => setScreen("songs") : undefined}
@@ -1837,6 +1998,20 @@ export default function App() {
             >
               <span aria-hidden="true">{mode === "day" ? "🌙" : "☀️"}</span>
               {mode === "day" ? "Night look" : "Day look"}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setMenuOpen(false);
+                stopSpeaking();
+                setLevelIdx(LEVELS.indexOf(level));
+                setLevelReturn(screen === "level" ? "home" : screen);
+                setScreen("level");
+              }}
+            >
+              <span aria-hidden="true">🎚️</span>
+              Level: {LEVEL_NAME[level]}
             </button>
             <button type="button" role="menuitem" onClick={() => setMenuOpen(false)}>
               <span aria-hidden="true">✕</span>
